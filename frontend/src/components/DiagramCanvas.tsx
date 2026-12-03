@@ -64,6 +64,8 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
   const lastFittedKeyRef = useRef<string>('');
   const lastFitTriggerRef = useRef(fitTrigger);
   const lastFitSeqRef = useRef(fitViewSeq);
+  const prevExpandedRef = useRef<string[]>([]);
+  const pendingFocusIdRef = useRef<string | null>(null);
 
   const activeLineage = useMemo(() => {
     if (!document) return workspaceResult?.globalLineage ?? null;
@@ -191,7 +193,27 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
   ]);
 
   useEffect(() => {
+    const addedLink = expandedLinkIds.find((id) => !prevExpandedRef.current.includes(id));
+    prevExpandedRef.current = expandedLinkIds;
+    if (addedLink) {
+      pendingFocusIdRef.current = `exp_${addedLink}__root`;
+    }
+  }, [expandedLinkIds]);
+
+  useEffect(() => {
     if (rfNodes.length === 0) return;
+
+    if (pendingFocusIdRef.current && viewMode === 'execution') {
+      const targetId = pendingFocusIdRef.current;
+      if (rfNodes.some((n) => n.id === targetId)) {
+        pendingFocusIdRef.current = null;
+        const raf = requestAnimationFrame(() => {
+          void fitView({ nodes: [{ id: targetId }], padding: 0.35, duration: 200 });
+        });
+        return () => cancelAnimationFrame(raf);
+      }
+    }
+
     const triggerChanged =
       lastFitTriggerRef.current !== fitTrigger || lastFitSeqRef.current !== fitViewSeq;
     lastFitTriggerRef.current = fitTrigger;
@@ -199,10 +221,10 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     if (layoutSeq === 0 && !triggerChanged) return;
 
     const raf = requestAnimationFrame(() => {
-      void fitView({ padding: 0.1, duration: 150 });
+      void fitView({ padding: 0.2, duration: 150 });
     });
     return () => cancelAnimationFrame(raf);
-  }, [layoutSeq, fitTrigger, fitViewSeq, fitView, rfNodes.length]);
+  }, [layoutSeq, fitTrigger, fitViewSeq, fitView, rfNodes, viewMode]);
 
   return (
     <div className="h-full w-full flex flex-col relative bg-slate-950">
@@ -294,7 +316,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
             }
           }}
         />
-        <Panel position="top-left">
+        <Panel position="top-right">
           {viewMode === 'execution' ? (
             <div className="px-2.5 py-1 rounded-md bg-slate-900/90 border border-slate-800 text-[11px] text-slate-300 flex items-center gap-3 shadow">
               <span className="flex items-center gap-1">

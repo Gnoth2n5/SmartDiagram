@@ -22,7 +22,7 @@ export function LineageClusterNode({ data }: NodeProps) {
     >
       <div
         className={[
-          'px-3 py-2 border-b flex items-center justify-between gap-2 text-xs font-semibold',
+          'pointer-events-auto px-3 py-2 border-b flex items-center justify-between gap-2 text-xs font-semibold',
           isLocal
             ? 'bg-cyan-950/70 border-cyan-500/35 text-cyan-200'
             : 'bg-indigo-950/70 border-indigo-500/35 text-indigo-200',

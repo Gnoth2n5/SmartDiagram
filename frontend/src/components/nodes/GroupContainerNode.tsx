@@ -90,7 +90,7 @@ export function GroupContainerNode({ data, selected }: NodeProps) {
         className={isCollapsed ? '!w-2.5 !h-2.5 !bg-cyan-400 !border-slate-900' : '!opacity-0 !pointer-events-none'}
       />
 
-      <div className={`flex items-center justify-between gap-2 px-3 py-2 border-b text-xs font-semibold ${style.headerBg}`}>
+      <div className={`pointer-events-auto flex items-center justify-between gap-2 px-3 py-2 border-b text-xs font-semibold ${style.headerBg}`}>
         <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
@@ -114,7 +114,7 @@ export function GroupContainerNode({ data, selected }: NodeProps) {
       </div>
 
       {isCollapsed && summary && (
-        <div className="px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-slate-300 bg-slate-900/80 flex-1">
+        <div className="pointer-events-auto px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-slate-300 bg-slate-900/80 flex-1">
           <div className="flex items-center gap-1.5 min-w-0">
             <Layers className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
             <span className="font-medium shrink-0">{summary.stepCount} steps</span>

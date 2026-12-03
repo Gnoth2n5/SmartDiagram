@@ -122,6 +122,7 @@ export async function layoutLineageGraph(
         id: cl.id,
         type: 'lineageCluster',
         position: { x: item.x ?? 0, y: item.y ?? 0 },
+        zIndex: 0,
         style: {
           width: item.width ?? 280,
           height: item.height ?? 140,
@@ -144,6 +145,7 @@ export async function layoutLineageGraph(
           parentId,
           extent: parentId ? 'parent' : undefined,
           selected: tbl.id === selectedTableId,
+          zIndex: 20,
           style: {
             width: item.width ?? 240,
             height: item.height ?? 68,
@@ -214,7 +216,7 @@ export async function layoutLineageGraph(
           width: 15,
           height: 15,
         },
-        zIndex: 10,
+        zIndex: 1,
       };
     });
 

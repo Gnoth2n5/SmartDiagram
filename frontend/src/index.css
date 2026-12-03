@@ -25,6 +25,25 @@ body,
   cursor: pointer;
 }
 
+/* Keep edges cleanly clickable in open space while leaf nodes always sit above crossing edge hit-paths */
+.react-flow__edges {
+  z-index: 1 !important;
+}
+
+.react-flow__nodes {
+  z-index: 2 !important;
+}
+
+.react-flow__edgelabel-renderer {
+  z-index: 3 !important;
+  pointer-events: none;
+}
+
+.react-flow__node-groupContainer,
+.react-flow__node-lineageCluster {
+  pointer-events: none !important;
+}
+
 .react-flow__controls {
   background: #0f172a !important;
   border: 1px solid #334155 !important;
