@@ -18,45 +18,52 @@ internal sealed class TSqlTableExtractor
         var cteNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         CollectCteNames(fragment, cteNames);
 
-        var aliasMap = new Dictionary<string, NamedTableReference>(StringComparer.OrdinalIgnoreCase);
         var namedTables = new List<NamedTableReference>();
         var joins = new List<string>();
         WhereClause? topWhere = null;
 
-        var collector = new ReferenceCollector(aliasMap, namedTables, joins, sql, w => topWhere ??= w);
+        var collector = new ReferenceCollector(namedTables, joins, sql, w => topWhere ??= w);
         fragment.Accept(collector);
 
         var resultTables = new List<ModelTableReference>();
         var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         ModelTableReference? targetTable = null;
         NamedTableReference? targetFragmentToSkip = null;
+        NamedTableReference? resolvedTargetFragment = null;
 
         switch (fragment)
         {
             case InsertStatement ins when ins.InsertSpecification?.Target is NamedTableReference insTarget:
                 targetTable = CreateReference(insTarget, TableOperation.Insert, cteNames, inTriggerContext);
                 targetFragmentToSkip = insTarget;
+                resolvedTargetFragment = insTarget;
                 AddUnique(resultTables, seenKeys, targetTable);
                 break;
 
             case UpdateStatement upd when upd.UpdateSpecification?.Target is NamedTableReference updTarget:
                 targetFragmentToSkip = updTarget;
-                var resolvedUpdateTarget = ResolveAliasTarget(updTarget, aliasMap);
+                var updAliasMap = new Dictionary<string, NamedTableReference>(StringComparer.OrdinalIgnoreCase);
+                CollectDirectFromAliases(upd.UpdateSpecification.FromClause, updAliasMap);
+                var resolvedUpdateTarget = ResolveAliasTarget(updTarget, updAliasMap);
+                resolvedTargetFragment = resolvedUpdateTarget;
                 targetTable = CreateReference(resolvedUpdateTarget, TableOperation.Update, cteNames, inTriggerContext);
                 AddUnique(resultTables, seenKeys, targetTable);
                 break;
 
             case DeleteStatement del when del.DeleteSpecification?.Target is NamedTableReference delTarget:
                 targetFragmentToSkip = delTarget;
-                var resolvedDeleteTarget = ResolveAliasTarget(delTarget, aliasMap);
+                var delAliasMap = new Dictionary<string, NamedTableReference>(StringComparer.OrdinalIgnoreCase);
+                CollectDirectFromAliases(del.DeleteSpecification.FromClause, delAliasMap);
+                var resolvedDeleteTarget = ResolveAliasTarget(delTarget, delAliasMap);
+                resolvedTargetFragment = resolvedDeleteTarget;
                 targetTable = CreateReference(resolvedDeleteTarget, TableOperation.Delete, cteNames, inTriggerContext);
                 AddUnique(resultTables, seenKeys, targetTable);
                 break;
 
             case MergeStatement mrg when mrg.MergeSpecification?.Target is NamedTableReference mrgTarget:
                 targetFragmentToSkip = mrgTarget;
-                var resolvedMergeTarget = ResolveAliasTarget(mrgTarget, aliasMap);
-                targetTable = CreateReference(resolvedMergeTarget, TableOperation.Merge, cteNames, inTriggerContext);
+                resolvedTargetFragment = mrgTarget;
+                targetTable = CreateReference(mrgTarget, TableOperation.Merge, cteNames, inTriggerContext);
                 AddUnique(resultTables, seenKeys, targetTable);
                 break;
 
@@ -92,19 +99,8 @@ internal sealed class TSqlTableExtractor
 
         foreach (var tableRef in namedTables)
         {
-            if (ReferenceEquals(tableRef, targetFragmentToSkip))
-            {
-                continue;
-            }
-
-            // If target was resolved via aliasMap, avoid emitting the same resolved reference twice with Read if it IS the target
-            if (targetTable is not null &&
-                tableRef.Alias?.Value is not null &&
-                targetFragmentToSkip is not null &&
-                string.Equals(tableRef.Alias.Value, targetFragmentToSkip.SchemaObject.BaseIdentifier?.Value, StringComparison.OrdinalIgnoreCase) &&
-                targetFragmentToSkip.SchemaObject.SchemaIdentifier is null &&
-                targetFragmentToSkip.SchemaObject.DatabaseIdentifier is null &&
-                targetFragmentToSkip.SchemaObject.ServerIdentifier is null)
+            if (ReferenceEquals(tableRef, targetFragmentToSkip) ||
+                ReferenceEquals(tableRef, resolvedTargetFragment))
             {
                 continue;
             }
@@ -123,6 +119,57 @@ internal sealed class TSqlTableExtractor
             joins.Distinct(StringComparer.OrdinalIgnoreCase).Take(12).ToList(),
             whereSummary
         );
+    }
+
+    private static void CollectDirectFromAliases(
+        FromClause? fromClause,
+        Dictionary<string, NamedTableReference> map)
+    {
+        if (fromClause?.TableReferences is null)
+        {
+            return;
+        }
+
+        foreach (var tr in fromClause.TableReferences)
+        {
+            CollectDirectTableRefAliases(tr, map);
+        }
+    }
+
+    private static void CollectDirectTableRefAliases(
+        Microsoft.SqlServer.TransactSql.ScriptDom.TableReference? tr,
+        Dictionary<string, NamedTableReference> map)
+    {
+        switch (tr)
+        {
+            case NamedTableReference named:
+                if (named.Alias?.Value is string alias && !string.IsNullOrWhiteSpace(alias))
+                {
+                    map.TryAdd(alias, named);
+                }
+                if (named.SchemaObject.BaseIdentifier?.Value is string baseName &&
+                    (named.SchemaObject.SchemaIdentifier is not null ||
+                     named.SchemaObject.DatabaseIdentifier is not null ||
+                     named.SchemaObject.ServerIdentifier is not null))
+                {
+                    map.TryAdd(baseName, named);
+                }
+                break;
+
+            case QualifiedJoin qj:
+                CollectDirectTableRefAliases(qj.FirstTableReference, map);
+                CollectDirectTableRefAliases(qj.SecondTableReference, map);
+                break;
+
+            case UnqualifiedJoin uj:
+                CollectDirectTableRefAliases(uj.FirstTableReference, map);
+                CollectDirectTableRefAliases(uj.SecondTableReference, map);
+                break;
+
+            case JoinParenthesisTableReference jp:
+                CollectDirectTableRefAliases(jp.Join, map);
+                break;
+        }
     }
 
     private static NamedTableReference ResolveAliasTarget(
@@ -224,7 +271,6 @@ internal sealed class TSqlTableExtractor
     }
 
     private sealed class ReferenceCollector(
-        Dictionary<string, NamedTableReference> aliasMap,
         List<NamedTableReference> namedTables,
         List<string> joins,
         string sql,
@@ -233,19 +279,6 @@ internal sealed class TSqlTableExtractor
         public override void ExplicitVisit(NamedTableReference node)
         {
             namedTables.Add(node);
-            if (node.Alias?.Value is string alias && !string.IsNullOrWhiteSpace(alias))
-            {
-                // Explicit alias (e.g. "FROM RealTable A") always wins over bare target placeholders
-                aliasMap[alias] = node;
-            }
-            else if (node.SchemaObject.BaseIdentifier?.Value is string baseName &&
-                     (node.SchemaObject.SchemaIdentifier is not null ||
-                      node.SchemaObject.DatabaseIdentifier is not null ||
-                      node.SchemaObject.ServerIdentifier is not null))
-            {
-                aliasMap.TryAdd(baseName, node);
-            }
-
             base.ExplicitVisit(node);
         }
 

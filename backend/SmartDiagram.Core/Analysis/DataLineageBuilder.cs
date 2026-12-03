@@ -33,6 +33,7 @@ public static class DataLineageBuilder
         public bool IsTempTable { get; } = isTemp;
         public bool IsVirtualTriggerTable { get; } = isVirtual;
         public HashSet<TableOperation> Operations { get; } = [];
+        public HashSet<TableOperation> SelfOperations { get; } = [];
         public int ReferenceCount { get; set; }
     }
 
@@ -150,6 +151,7 @@ public static class DataLineageBuilder
                 {
                     if (string.Equals(srcEntry.Id, targetEntry.Id, StringComparison.Ordinal))
                     {
+                        targetEntry.SelfOperations.Add(targetOp);
                         continue;
                     }
 
@@ -187,7 +189,8 @@ public static class DataLineageBuilder
                     t.Operations.OrderBy(o => o).ToList(),
                     t.ReferenceCount,
                     t.IsTempTable,
-                    t.IsVirtualTriggerTable))
+                    t.IsVirtualTriggerTable,
+                    t.SelfOperations.OrderBy(o => o).ToList()))
                 .ToList(),
             Edges: edges.Values
                 .Select(e => new LineageEdge(

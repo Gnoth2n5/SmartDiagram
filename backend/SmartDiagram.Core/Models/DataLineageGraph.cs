@@ -25,7 +25,8 @@ public sealed record LineageTableNode(
     IReadOnlyList<TableOperation> Operations,
     int ReferenceCount,
     bool IsTempTable,
-    bool IsVirtualTriggerTable
+    bool IsVirtualTriggerTable,
+    IReadOnlyList<TableOperation>? SelfOperations = null
 );
 
 public sealed record LineageEdge(
