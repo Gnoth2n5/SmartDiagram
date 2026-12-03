@@ -1,7 +1,13 @@
 import ELK, { type ElkExtendedEdge, type ElkNode } from 'elkjs/lib/elk-api.js';
 import elkWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
 import { MarkerType, type Edge, type Node } from '@xyflow/react';
-import type { FlowEdge, FlowEdgeKind, FlowGroup, FlowNode } from '../types/flowGraph';
+import type {
+  CrossObjectLink,
+  FlowEdge,
+  FlowEdgeKind,
+  FlowGroup,
+  FlowNode,
+} from '../types/flowGraph';
 import type { CollapsedGroupSummary, FilteredGraph } from './filterGraph';
 
 const elk = new ELK({ workerUrl: elkWorkerUrl });
@@ -10,6 +16,7 @@ export type DiagramNodeData =
   | {
       itemType: 'node';
       flowNode: FlowNode;
+      links: CrossObjectLink[];
       isDimmed: boolean;
       isFocused: boolean;
     }
@@ -22,7 +29,7 @@ export type DiagramNodeData =
       isFocused: boolean;
     };
 
-function estimateNodeSize(node: FlowNode): { width: number; height: number } {
+function estimateNodeSize(node: FlowNode, hasLinks: boolean): { width: number; height: number } {
   switch (node.kind) {
     case 'start':
     case 'end':
@@ -33,7 +40,7 @@ function estimateNodeSize(node: FlowNode): { width: number; height: number } {
     case 'whileCondition':
       return { width: 280, height: 74 };
     default:
-      return { width: 296, height: 80 };
+      return { width: 296, height: hasLinks ? 110 : 80 };
   }
 }
 
@@ -76,6 +83,20 @@ function getEdgeStyle(kind: FlowEdgeKind): {
         labelColor: '#d8b4fe',
         labelBg: '#3b0764',
       };
+    case 'execCall':
+      return {
+        stroke: '#8b5cf6',
+        strokeDasharray: '5 3',
+        labelColor: '#c4b5fd',
+        labelBg: '#2e1065',
+      };
+    case 'triggerFire':
+      return {
+        stroke: '#d946ef',
+        strokeDasharray: '4 3',
+        labelColor: '#f5d0fe',
+        labelBg: '#4a044e',
+      };
     default:
       return { stroke: '#64748b', labelColor: '#cbd5e1', labelBg: '#1e293b' };
   }
@@ -85,7 +106,8 @@ export async function layoutFilteredGraph(
   graph: FilteredGraph,
   collapsedGroupIds: string[],
   nodeMatchesFocus: (node: FlowNode) => { isFocused: boolean; isDimmed: boolean },
-  groupMatchesFocus: (group: FlowGroup) => { isFocused: boolean; isDimmed: boolean }
+  groupMatchesFocus: (group: FlowGroup) => { isFocused: boolean; isDimmed: boolean },
+  linksByNodeId: Map<string, CrossObjectLink[]> = new Map()
 ): Promise<{ nodes: Node<DiagramNodeData>[]; edges: Edge[] }> {
   if (graph.nodes.length === 0 && graph.groups.length === 0) {
     return { nodes: [], edges: [] };
@@ -120,7 +142,8 @@ export async function layoutFilteredGraph(
 
   // Create ELK leaf nodes
   for (const node of graph.nodes) {
-    const size = estimateNodeSize(node);
+    const hasLinks = (linksByNodeId.get(node.id)?.length ?? 0) > 0;
+    const size = estimateNodeSize(node, hasLinks);
     elkNodeMap.set(node.id, {
       id: node.id,
       width: size.width,
@@ -229,6 +252,7 @@ export async function layoutFilteredGraph(
           data: {
             itemType: 'node',
             flowNode: fn,
+            links: linksByNodeId.get(fn.id) ?? [],
             isDimmed: focusState.isDimmed,
             isFocused: focusState.isFocused,
           },

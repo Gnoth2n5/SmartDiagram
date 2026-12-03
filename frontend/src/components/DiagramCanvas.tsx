@@ -11,10 +11,11 @@ import {
   useReactFlow,
 } from '@xyflow/react';
 import { filterAndContractGraph } from '../layout/filterGraph';
+import { expandCrossObjectLinks } from '../layout/expandLinks';
 import { layoutFilteredGraph, type DiagramNodeData } from '../layout/elkLayout';
 import { layoutLineageGraph, type LineageNodeData } from '../layout/lineageLayout';
 import { useDiagramStore } from '../store/useDiagramStore';
-import type { FlowGroup, FlowNode, LineageEdge } from '../types/flowGraph';
+import type { CrossObjectLink, FlowGroup, FlowNode, LineageEdge } from '../types/flowGraph';
 import { StatementNode } from './nodes/StatementNode';
 import { DecisionNode } from './nodes/DecisionNode';
 import { GroupContainerNode } from './nodes/GroupContainerNode';
@@ -36,8 +37,11 @@ type AnyNodeData = DiagramNodeData | LineageNodeData;
 export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
   const {
     document,
+    activeTabId,
     workspaceResult,
     viewMode,
+    expandedLinkIds,
+    breadcrumbStack,
     filters,
     collapsedGroupIds,
     focusedEntity,
@@ -50,6 +54,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     selectGroup,
     selectLineageTable,
     selectLineageEdge,
+    navigateBreadcrumb,
   } = useDiagramStore();
 
   const { fitView } = useReactFlow();
@@ -65,10 +70,23 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     return document.lineage ?? workspaceResult?.globalLineage ?? null;
   }, [document, workspaceResult]);
 
+  const linksByNodeId = useMemo(() => {
+    const map = new Map<string, CrossObjectLink[]>();
+    if (!workspaceResult) return map;
+    for (const lnk of workspaceResult.links) {
+      if (lnk.sourceFileId !== activeTabId) continue;
+      const arr = map.get(lnk.sourceNodeId) ?? [];
+      arr.push(lnk);
+      map.set(lnk.sourceNodeId, arr);
+    }
+    return map;
+  }, [workspaceResult, activeTabId]);
+
   const filtered = useMemo(() => {
     if (!document || viewMode !== 'execution') return null;
-    return filterAndContractGraph(document, filters, collapsedGroupIds);
-  }, [document, viewMode, filters, collapsedGroupIds]);
+    const expandedDoc = expandCrossObjectLinks(document, activeTabId, workspaceResult, expandedLinkIds);
+    return filterAndContractGraph(expandedDoc, filters, collapsedGroupIds);
+  }, [document, activeTabId, workspaceResult, expandedLinkIds, viewMode, filters, collapsedGroupIds]);
 
   useEffect(() => {
     let cancelled = false;
@@ -136,7 +154,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
       return { isFocused: hasMatch, isDimmed: !hasMatch };
     };
 
-    void layoutFilteredGraph(filtered, collapsedGroupIds, nodeMatchesFocus, groupMatchesFocus)
+    void layoutFilteredGraph(filtered, collapsedGroupIds, nodeMatchesFocus, groupMatchesFocus, linksByNodeId)
       .then(({ nodes, edges }) => {
         if (cancelled) return;
         const withSelection = nodes.map((n) => ({
@@ -145,7 +163,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
         }));
         setRfNodes(withSelection as Node<AnyNodeData>[]);
         setRfEdges(edges);
-        const fitKey = `exec:${document?.objects[0]?.id ?? 'doc'}:${document?.metrics.nodeCount ?? 0}`;
+        const fitKey = `exec:${document?.objects[0]?.id ?? 'doc'}:${document?.metrics.nodeCount ?? 0}:${expandedLinkIds.join(',')}`;
         if (lastFittedKeyRef.current !== fitKey) {
           lastFittedKeyRef.current = fitKey;
           setLayoutSeq((s) => s + 1);
@@ -168,6 +186,8 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     document,
     selectedNodeId,
     selectedGroupId,
+    linksByNodeId,
+    expandedLinkIds,
   ]);
 
   useEffect(() => {
@@ -185,7 +205,36 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
   }, [layoutSeq, fitTrigger, fitViewSeq, fitView, rfNodes.length]);
 
   return (
-    <div className="h-full w-full relative bg-slate-950">
+    <div className="h-full w-full flex flex-col relative bg-slate-950">
+      {breadcrumbStack.length > 0 && (
+        <div
+          data-testid="breadcrumb-bar"
+          className="h-8 shrink-0 px-3 bg-slate-900/95 border-b border-slate-800 flex items-center gap-1.5 text-xs overflow-x-auto"
+        >
+          {breadcrumbStack.map((item, idx) => {
+            const isLast = idx === breadcrumbStack.length - 1;
+            return (
+              <div key={`${item.fileId}-${idx}`} className="flex items-center gap-1.5 shrink-0">
+                {idx > 0 && <span className="text-slate-600">›</span>}
+                <button
+                  type="button"
+                  disabled={isLast}
+                  onClick={() => navigateBreadcrumb(idx)}
+                  className={[
+                    'px-1.5 py-0.5 rounded font-mono',
+                    isLast
+                      ? 'text-cyan-300 font-semibold bg-cyan-500/10 cursor-default'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer',
+                  ].join(' ')}
+                >
+                  {item.objectName}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      <div className="flex-1 min-h-0 relative">
       <ReactFlow
         nodes={rfNodes}
         edges={rfEdges}
@@ -291,6 +340,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

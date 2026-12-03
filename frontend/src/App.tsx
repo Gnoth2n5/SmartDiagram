@@ -36,31 +36,31 @@ export default function App() {
   }, []);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden">
-      <Toolbar onFitView={() => setFitTrigger((c) => c + 1)} />
+    <ReactFlowProvider>
+      <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden">
+        <Toolbar onFitView={() => setFitTrigger((c) => c + 1)} />
 
-      <div ref={containerRef} className="flex-1 min-h-0 flex overflow-hidden">
-        <div style={{ width: `${editorWidthPct}%` }} className="h-full shrink-0 min-w-[240px]">
-          <SqlEditorPane />
-        </div>
+        <div ref={containerRef} className="flex-1 min-h-0 flex overflow-hidden">
+          <div style={{ width: `${editorWidthPct}%` }} className="h-full shrink-0 min-w-[240px]">
+            <SqlEditorPane />
+          </div>
 
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          onMouseDown={() => {
-            draggingRef.current = true;
-          }}
-          className="w-1.5 h-full bg-slate-900 hover:bg-cyan-500/60 border-x border-slate-800 cursor-col-resize shrink-0 transition-colors"
-        />
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            onMouseDown={() => {
+              draggingRef.current = true;
+            }}
+            className="w-1.5 h-full bg-slate-900 hover:bg-cyan-500/60 border-x border-slate-800 cursor-col-resize shrink-0 transition-colors"
+          />
 
-        <div className="flex-1 min-w-0 h-full">
-          <ReactFlowProvider>
+          <div className="flex-1 min-w-0 h-full">
             <DiagramCanvas fitTrigger={fitTrigger} />
-          </ReactFlowProvider>
-        </div>
+          </div>
 
-        <InspectorPanel />
+          <InspectorPanel />
+        </div>
       </div>
-    </div>
+    </ReactFlowProvider>
   );
 }

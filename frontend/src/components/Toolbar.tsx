@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useDiagramStore, type NoiseFilters } from '../store/useDiagramStore';
+import { ExportMenu } from './ExportMenu';
 
 interface FilterOption {
   key: keyof NoiseFilters;
@@ -255,6 +256,8 @@ export function Toolbar({ onFitView }: { onFitView: () => void }) {
         >
           Fit
         </button>
+
+        <ExportMenu />
 
         {document && (
           <div

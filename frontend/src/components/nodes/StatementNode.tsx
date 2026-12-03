@@ -1,6 +1,8 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react';
+import { ArrowUpRight, ChevronDown, ChevronRight, Zap } from 'lucide-react';
 import type { FlowNodeKind } from '../../types/flowGraph';
 import type { DiagramNodeData } from '../../layout/elkLayout';
+import { useDiagramStore } from '../../store/useDiagramStore';
 
 interface KindStyle {
   badge: string;
@@ -41,7 +43,8 @@ const KIND_STYLES: Record<FlowNodeKind, KindStyle> = {
 
 export function StatementNode({ data, selected }: NodeProps) {
   const payload = data as Extract<DiagramNodeData, { itemType: 'node' }>;
-  const { flowNode, isDimmed, isFocused } = payload;
+  const { flowNode, links = [], isDimmed, isFocused } = payload;
+  const { expandedLinkIds, toggleExpandLink, drillDownToLink } = useDiagramStore();
   const style = KIND_STYLES[flowNode.kind] ?? KIND_STYLES.other;
   const qualifier = flowNode.targetTable?.server ?? flowNode.targetTable?.database;
 
@@ -91,6 +94,69 @@ export function StatementNode({ data, selected }: NodeProps) {
       <div className="text-[11px] text-slate-400 truncate" title={flowNode.subtitle ?? flowNode.leadingComment ?? ''}>
         {flowNode.subtitle ?? flowNode.leadingComment ?? '\u00A0'}
       </div>
+
+      {links.length > 0 && (
+        <div className="mt-1 pt-1 border-t border-slate-800 flex flex-col gap-1">
+          {links.slice(0, 1).map((lnk) => {
+            const isExpanded = expandedLinkIds.includes(lnk.linkId);
+            const isTrig = lnk.kind === 'triggerFire';
+            return (
+              <div
+                key={lnk.linkId}
+                className="flex items-center justify-between gap-1 text-[10px]"
+              >
+                <span
+                  className={[
+                    'px-1.5 py-0.5 rounded font-medium truncate flex items-center gap-1',
+                    isTrig
+                      ? 'bg-fuchsia-500/20 text-fuchsia-300 border border-fuchsia-500/30'
+                      : 'bg-violet-500/20 text-violet-300 border border-violet-500/30',
+                  ].join(' ')}
+                  title={lnk.targetObjectName}
+                >
+                  {isTrig && <Zap className="w-2.5 h-2.5 shrink-0" />}
+                  <span className="truncate">
+                    {isTrig ? `Trigger: ${lnk.targetObjectName}` : 'Linked Proc'}
+                    {links.length > 1 ? ` (+${links.length - 1})` : ''}
+                  </span>
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    data-testid="btn-inline-expand"
+                    title={isExpanded ? 'Collapse inline flow' : 'Expand inline flow'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleExpandLink(lnk.linkId);
+                    }}
+                    className="px-1 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 flex items-center gap-0.5 cursor-pointer"
+                  >
+                    {isExpanded ? (
+                      <ChevronDown className="w-2.5 h-2.5" />
+                    ) : (
+                      <ChevronRight className="w-2.5 h-2.5" />
+                    )}
+                    {isExpanded ? 'Hide' : 'Inline'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="btn-drill-down"
+                    title={`Open ${lnk.targetObjectName}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      drillDownToLink(lnk.targetFileId, lnk.targetObjectName, flowNode.id);
+                    }}
+                    className="px-1 py-0.5 rounded bg-cyan-600/25 hover:bg-cyan-600/40 text-cyan-200 border border-cyan-500/40 flex items-center gap-0.5 cursor-pointer"
+                  >
+                    <ArrowUpRight className="w-2.5 h-2.5" />
+                    Open
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       <Handle type="source" position={Position.Bottom} className="!w-2 !h-2 !bg-slate-400 !border-slate-900" />
     </div>
