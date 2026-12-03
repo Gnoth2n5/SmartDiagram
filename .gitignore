@@ -22,3 +22,5 @@ publish-iis/
 .DS_Store
 *.log
 .env.local
+procedure.sql
+
