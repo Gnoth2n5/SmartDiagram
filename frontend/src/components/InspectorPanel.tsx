@@ -33,8 +33,26 @@ export function InspectorPanel() {
   if (selectedLineageTableId && lineage) {
     const tbl = lineage.tables.find((t) => t.id === selectedLineageTableId);
     if (tbl) {
-      const touchingNodes = document.nodes.filter((n) =>
-        n.tables.some((t) => t.tableName.toLowerCase() === tbl.tableName.toLowerCase())
+      const clusterKey = (item: { server?: string | null; database?: string | null }) => {
+        const srv = item.server?.trim();
+        if (srv) return `s:${srv.toLowerCase()}`;
+        const db = item.database?.trim();
+        if (db) return `d:${db.toLowerCase()}`;
+        return 'local';
+      };
+      const targetClusterKey = clusterKey(tbl);
+      const matchesLineageTable = (
+        ref: { tableName: string; server?: string | null; database?: string | null; isCte?: boolean } | null | undefined
+      ) =>
+        Boolean(ref) &&
+        !ref!.isCte &&
+        ref!.tableName.toLowerCase() === tbl.tableName.toLowerCase() &&
+        clusterKey(ref!) === targetClusterKey;
+
+      const touchingNodes = document.nodes.filter(
+        (n) =>
+          n.kind !== 'commentedBlock' &&
+          (matchesLineageTable(n.targetTable) || n.tables.some((t) => matchesLineageTable(t)))
       );
       return (
         <aside
@@ -84,20 +102,46 @@ export function InspectorPanel() {
                 SQL Steps Touching Table ({touchingNodes.length})
               </div>
               <div className="space-y-1">
-                {touchingNodes.map((n) => (
-                  <button
-                    key={n.id}
-                    type="button"
-                    onClick={() => requestJumpToLine(n.span.startLine, n.span.endLine)}
-                    className="w-full text-left px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 hover:border-cyan-500/40 flex items-center justify-between gap-2 cursor-pointer"
-                  >
-                    <span className="truncate text-slate-200">
-                      <strong className="uppercase text-[10px] text-cyan-400 mr-1.5">{n.kind}</strong>
-                      {n.label}
-                    </span>
-                    <span className="font-mono text-[10px] text-slate-400 shrink-0">L{n.span.startLine}</span>
-                  </button>
-                ))}
+                {touchingNodes.map((n) => {
+                  const isDml =
+                    n.kind === 'insert' ||
+                    n.kind === 'update' ||
+                    n.kind === 'delete' ||
+                    n.kind === 'merge';
+                  const isSelfStep =
+                    isDml &&
+                    matchesLineageTable(n.targetTable) &&
+                    n.tables.some((t) => t.operation === 'read' && matchesLineageTable(t));
+                  return (
+                    <button
+                      key={n.id}
+                      type="button"
+                      onClick={() => requestJumpToLine(n.span.startLine, n.span.endLine)}
+                      className={[
+                        'w-full text-left px-2.5 py-1.5 rounded bg-slate-950 border flex items-center justify-between gap-2 cursor-pointer',
+                        isSelfStep
+                          ? 'border-amber-500/40 hover:border-amber-400/70'
+                          : 'border-slate-800 hover:border-cyan-500/40',
+                      ].join(' ')}
+                    >
+                      <span className="truncate text-slate-200">
+                        <strong className="uppercase text-[10px] text-cyan-400 mr-1.5">{n.kind}</strong>
+                        {n.label}
+                      </span>
+                      <span className="flex items-center gap-1.5 shrink-0">
+                        {isSelfStep && (
+                          <span
+                            data-testid="step-self-badge"
+                            className="px-1.5 py-0.2 rounded border bg-amber-500/20 text-amber-300 border-amber-500/40 text-[9px] font-bold"
+                          >
+                            ↻ SELF
+                          </span>
+                        )}
+                        <span className="font-mono text-[10px] text-slate-400">L{n.span.startLine}</span>
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </div>
