@@ -4,6 +4,9 @@ using Microsoft.AspNetCore.Http.Json;
 using SmartDiagram.Core.Analysis;
 using SmartDiagram.Core.Models;
 using SmartDiagram.Core.Parsing;
+using SmartDiagram.Core.Parsing.MySql;
+using SmartDiagram.Core.Parsing.Oracle;
+using SmartDiagram.Core.Parsing.PostgreSql;
 using SmartDiagram.Core.Parsing.TSql;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -25,6 +28,9 @@ builder.Services.AddCors(options =>
 });
 
 builder.Services.AddSingleton<ISqlParser, TSqlScriptDomParser>();
+builder.Services.AddSingleton<ISqlParser, PostgreSqlParser>();
+builder.Services.AddSingleton<ISqlParser, MySqlParser>();
+builder.Services.AddSingleton<ISqlParser, OraclePlSqlParser>();
 builder.Services.AddSingleton<SqlParserRegistry>();
 
 var app = builder.Build();
@@ -38,6 +44,12 @@ app.MapGet("/api/health", () => Results.Ok(new { status = "ok", timestamp = Date
 app.MapGet("/api/dialects", (SqlParserRegistry registry) =>
 {
     return Results.Ok(registry.ListDialects());
+});
+
+app.MapPost("/api/detect-dialect", (DetectDialectRequest request, SqlParserRegistry registry) =>
+{
+    var detected = registry.DetectDialect(request.Sql);
+    return Results.Ok(new { dialect = detected });
 });
 
 app.MapGet("/api/sample", (IWebHostEnvironment env) =>
@@ -166,6 +178,8 @@ static string? FindSampleSqlPath(string contentRoot)
 }
 
 public sealed record ParseRequest(string? Sql, string? Dialect = "tsql", bool? IncludeCommentedBlocks = true);
+
+public sealed record DetectDialectRequest(string? Sql);
 
 public sealed record WorkspaceParseRequest(IReadOnlyList<WorkspaceFileInput>? Files);
 

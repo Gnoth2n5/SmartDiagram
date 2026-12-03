@@ -23,4 +23,45 @@ public sealed class SqlParserRegistry
             .Select(p => new SqlDialectDescriptor(p.Dialect, p.DisplayName, true))
             .ToList();
     }
+
+    public string DetectDialect(string? sql)
+    {
+        if (string.IsNullOrWhiteSpace(sql))
+        {
+            return "tsql";
+        }
+
+        var upper = sql.ToUpperInvariant();
+
+        if (upper.Contains("$$", StringComparison.Ordinal) ||
+            upper.Contains("LANGUAGE PLPGSQL", StringComparison.Ordinal) ||
+            upper.Contains("RAISE NOTICE", StringComparison.Ordinal) ||
+            upper.Contains("PERFORM ", StringComparison.Ordinal) ||
+            upper.Contains("ON CONFLICT", StringComparison.Ordinal))
+        {
+            return "pgsql";
+        }
+
+        if (upper.Contains("DELIMITER ", StringComparison.Ordinal) ||
+            upper.Contains("DECLARE EXIT HANDLER", StringComparison.Ordinal) ||
+            upper.Contains("DECLARE CONTINUE HANDLER", StringComparison.Ordinal) ||
+            upper.Contains("ON DUPLICATE KEY", StringComparison.Ordinal) ||
+            upper.Contains("END WHILE", StringComparison.Ordinal) ||
+            upper.Contains("END REPEAT", StringComparison.Ordinal))
+        {
+            return "mysql";
+        }
+
+        if (upper.Contains("PACKAGE BODY", StringComparison.Ordinal) ||
+            upper.Contains("DBMS_OUTPUT", StringComparison.Ordinal) ||
+            upper.Contains("EXECUTE IMMEDIATE", StringComparison.Ordinal) ||
+            upper.Contains(":NEW.", StringComparison.Ordinal) ||
+            upper.Contains(":OLD.", StringComparison.Ordinal) ||
+            upper.Contains("RAISE_APPLICATION_ERROR", StringComparison.Ordinal))
+        {
+            return "oracle";
+        }
+
+        return "tsql";
+    }
 }

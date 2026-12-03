@@ -1,0 +1,212 @@
+using System.Diagnostics;
+using SmartDiagram.Core.Models;
+using SmartDiagram.Core.Parsing.MySql;
+using SmartDiagram.Core.Parsing.Procedural;
+
+namespace SmartDiagram.Core.Parsing.Oracle;
+
+public sealed class OraclePlSqlParser : ISqlParser
+{
+    public string Dialect => "oracle";
+    public string DisplayName => "Oracle (PL/SQL)";
+
+    private static readonly TokenizerOptions Options = new(
+        SupportHashLineComment: false,
+        SupportDollarQuoting: false,
+        SupportBacktickIdent: false,
+        SupportColonBind: true,
+        SupportDelimiterDirective: false);
+
+    public FlowGraphDocument Parse(string sql, ParseOptions? options = null)
+    {
+        var effectiveOptions = options ?? new ParseOptions();
+        var sw = Stopwatch.StartNew();
+        var tokenizer = new ProceduralSqlTokenizer(Options);
+        var (tokens, comments, commentedBlocks) = tokenizer.TokenizeFull(sql ?? string.Empty);
+
+        var engine = new ProceduralFlowParserBase(Dialect, sql ?? string.Empty, comments, commentedBlocks, effectiveOptions);
+        if (tokens.Count <= 1)
+        {
+            return engine.FinalizeDocument(sw);
+        }
+
+        var pos = 0;
+        var pendingAdHoc = new List<SqlToken>();
+
+        while (pos < tokens.Count && tokens[pos].Kind != SqlTokenKind.Eof)
+        {
+            if (tokens[pos].Kind == SqlTokenKind.Semicolon || tokens[pos].IsSymbol("/"))
+            {
+                pos++;
+                continue;
+            }
+
+            if (tokens[pos].IsKeyword("CREATE"))
+            {
+                var kind = DetectOracleObjectKind(tokens, pos);
+                if (kind == "PackageBody")
+                {
+                    FlushAdHoc(engine, pendingAdHoc);
+                    ParsePackageBody(engine, tokens, ref pos);
+                    continue;
+                }
+                if (kind is not null)
+                {
+                    FlushAdHoc(engine, pendingAdHoc);
+                    ParseCreatePlSqlObject(engine, tokens, ref pos, kind, packagePrefix: null);
+                    continue;
+                }
+            }
+
+            pendingAdHoc.Add(tokens[pos++]);
+        }
+
+        FlushAdHoc(engine, pendingAdHoc);
+        return engine.FinalizeDocument(sw);
+    }
+
+    private static void FlushAdHoc(ProceduralFlowParserBase engine, List<SqlToken> pending)
+    {
+        if (pending.Count == 0) return;
+        engine.BuildAdHocBatch(pending);
+        pending.Clear();
+    }
+
+    private static string? DetectOracleObjectKind(List<SqlToken> tokens, int createIdx)
+    {
+        var i = createIdx + 1;
+        if (i + 2 < tokens.Count && tokens[i].IsKeyword("OR") && tokens[i + 1].IsKeyword("REPLACE")) i += 2;
+        if (i >= tokens.Count) return null;
+        if (tokens[i].IsKeyword("PROCEDURE")) return "Procedure";
+        if (tokens[i].IsKeyword("FUNCTION")) return "Function";
+        if (tokens[i].IsKeyword("TRIGGER")) return "Trigger";
+        if (tokens[i].IsKeyword("PACKAGE") && i + 1 < tokens.Count && tokens[i + 1].IsKeyword("BODY")) return "PackageBody";
+        return null;
+    }
+
+    private static void ParsePackageBody(ProceduralFlowParserBase engine, List<SqlToken> tokens, ref int pos)
+    {
+        var i = pos + 1;
+        if (i + 2 < tokens.Count && tokens[i].IsKeyword("OR") && tokens[i + 1].IsKeyword("REPLACE")) i += 2;
+        i += 2; // PACKAGE BODY
+        var pkgName = PostgreSql.PostgreSqlParser.ReadQualifiedName(tokens, ref i);
+        while (i < tokens.Count && !tokens[i].IsKeyword("IS") && !tokens[i].IsKeyword("AS") && tokens[i].Kind != SqlTokenKind.Eof) i++;
+        if (i < tokens.Count) i++; // IS / AS
+
+        while (i < tokens.Count && tokens[i].Kind != SqlTokenKind.Eof)
+        {
+            if (tokens[i].IsKeyword("END"))
+            {
+                while (i < tokens.Count && tokens[i].Kind != SqlTokenKind.Semicolon && !tokens[i].IsSymbol("/") && tokens[i].Kind != SqlTokenKind.Eof) i++;
+                if (i < tokens.Count) i++;
+                break;
+            }
+            if (tokens[i].IsKeyword("PROCEDURE") || tokens[i].IsKeyword("FUNCTION"))
+            {
+                var memberKind = tokens[i].IsKeyword("FUNCTION") ? "Function" : "Procedure";
+                ParseCreatePlSqlObject(engine, tokens, ref i, memberKind, pkgName);
+                continue;
+            }
+            i++;
+        }
+
+        pos = i;
+    }
+
+    private static void ParseCreatePlSqlObject(
+        ProceduralFlowParserBase engine,
+        List<SqlToken> tokens,
+        ref int pos,
+        string kind,
+        string? packagePrefix)
+    {
+        var startTok = tokens[pos];
+        var i = pos;
+        if (tokens[i].IsKeyword("CREATE"))
+        {
+            i++;
+            if (i + 2 < tokens.Count && tokens[i].IsKeyword("OR") && tokens[i + 1].IsKeyword("REPLACE")) i += 2;
+        }
+        if (i < tokens.Count) i++; // PROCEDURE / FUNCTION / TRIGGER
+
+        var rawName = PostgreSql.PostgreSqlParser.ReadQualifiedName(tokens, ref i);
+        var fullName = packagePrefix is not null ? $"{packagePrefix}.{rawName}" : rawName;
+
+        string? timing = null;
+        string? triggerTable = null;
+        var events = new List<string>();
+
+        if (kind == "Trigger")
+        {
+            while (i < tokens.Count && !tokens[i].IsKeyword("DECLARE") && !tokens[i].IsKeyword("BEGIN") && tokens[i].Kind != SqlTokenKind.Eof)
+            {
+                if (tokens[i].IsKeyword("BEFORE") || tokens[i].IsKeyword("AFTER")) timing = tokens[i].Value.ToUpperInvariant();
+                else if (tokens[i].IsKeyword("INSTEAD") && i + 1 < tokens.Count && tokens[i + 1].IsKeyword("OF"))
+                {
+                    timing = "INSTEAD OF";
+                    i++;
+                }
+                else if (tokens[i].IsKeyword("INSERT") || tokens[i].IsKeyword("UPDATE") || tokens[i].IsKeyword("DELETE"))
+                    events.Add(tokens[i].Value.ToUpperInvariant());
+                else if (tokens[i].IsKeyword("ON"))
+                {
+                    i++;
+                    triggerTable = PostgreSql.PostgreSqlParser.ReadQualifiedName(tokens, ref i);
+                    continue;
+                }
+                i++;
+            }
+        }
+        else
+        {
+            // Advance past parameters and IS/AS to DECLARE or BEGIN
+            var parenDepth = 0;
+            while (i < tokens.Count && tokens[i].Kind != SqlTokenKind.Eof)
+            {
+                if (tokens[i].IsSymbol("(")) parenDepth++;
+                else if (tokens[i].IsSymbol(")")) parenDepth = Math.Max(0, parenDepth - 1);
+                else if (parenDepth == 0 && (tokens[i].IsKeyword("BEGIN") || tokens[i].IsKeyword("DECLARE")))
+                {
+                    break;
+                }
+                i++;
+            }
+        }
+
+        // Capture optional DECLARE section + balanced BEGIN...END
+        var bodyTokens = new List<SqlToken>();
+        if (i < tokens.Count && tokens[i].IsKeyword("DECLARE"))
+        {
+            while (i < tokens.Count && !tokens[i].IsKeyword("BEGIN") && tokens[i].Kind != SqlTokenKind.Eof)
+            {
+                bodyTokens.Add(tokens[i++]);
+            }
+        }
+
+        var beginTokens = MySqlParser.ExtractBalancedBeginEnd(tokens, ref i);
+        bodyTokens.AddRange(beginTokens);
+
+        // Consume optional trailing object name + ';' or '/'
+        if (i < tokens.Count && tokens[i].IsIdentOrWord && i + 1 < tokens.Count && tokens[i + 1].Kind == SqlTokenKind.Semicolon)
+        {
+            i += 2;
+        }
+        else if (i < tokens.Count && tokens[i].Kind == SqlTokenKind.Semicolon)
+        {
+            i++;
+        }
+
+        var endTok = i > 0 ? tokens[i - 1] : tokens[^1];
+        pos = i;
+
+        engine.BuildObject(
+            kind,
+            fullName,
+            triggerTable,
+            events.Count > 0 ? events.Distinct().ToList() : null,
+            timing,
+            bodyTokens,
+            ProceduralFlowParserBase.SpanFromTokens(startTok, endTok),
+            inTriggerContext: kind == "Trigger");
+    }
+}
