@@ -19,8 +19,12 @@ export function InspectorPanel() {
     selectedGroupId,
     selectedLineageTableId,
     selectedLineageEdge,
+    selectedJoinTableId,
+    selectedJoinEdge,
     selectNode,
     selectLineageTable,
+    selectJoinTable,
+    selectJoinEdge,
     requestJumpToLine,
     setFocusedEntity,
   } = useDiagramStore();
@@ -197,6 +201,164 @@ export function InspectorPanel() {
         </div>
       </aside>
     );
+  }
+
+  const joinGraph = document.joinGraph ?? null;
+
+  if (selectedJoinEdge && joinGraph) {
+    const src = joinGraph.tables.find((t) => t.id === selectedJoinEdge.sourceTableId);
+    const dst = joinGraph.tables.find((t) => t.id === selectedJoinEdge.targetTableId);
+    const joinLabel =
+      selectedJoinEdge.joinKind === 'left' && selectedJoinEdge.isOracleOuterPlus
+        ? 'LEFT JOIN (+)'
+        : `${selectedJoinEdge.joinKind.toUpperCase()} JOIN`;
+    const srcAlias = src?.aliases[0] ?? src?.tableName ?? '';
+    const dstAlias = dst?.aliases[0] ?? dst?.tableName ?? '';
+
+    return (
+      <aside
+        data-testid="inspector-panel"
+        className="w-[360px] shrink-0 h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden"
+      >
+        <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+              {joinLabel}
+            </div>
+            <div className="text-sm font-semibold text-slate-100 truncate">
+              {src?.tableName} → {dst?.tableName}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => selectJoinTable(null)}
+            className="p-1 rounded hover:bg-slate-800 text-slate-400 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <div className="p-3.5 space-y-3 overflow-y-auto text-xs flex-1">
+          <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1 font-mono text-[11px]">
+            <div className="text-slate-300">
+              {src?.fullName} {srcAlias && <span className="text-amber-300">({srcAlias})</span>}
+            </div>
+            <div className="text-slate-500">↳ {joinLabel}</div>
+            <div className="text-slate-300">
+              {dst?.fullName} {dstAlias && <span className="text-amber-300">({dstAlias})</span>}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-semibold text-slate-400">
+              Join Key Conditions ({selectedJoinEdge.columnPairs.length})
+            </div>
+            {selectedJoinEdge.columnPairs.length === 0 ? (
+              <div className="text-slate-500 italic">No explicit equality key columns detected.</div>
+            ) : (
+              <div className="space-y-1">
+                {selectedJoinEdge.columnPairs.map((pair, idx) => (
+                  <button
+                    key={`${pair.leftColumn}-${pair.rightColumn}-${idx}`}
+                    type="button"
+                    onClick={() => requestJumpToLine(pair.line, pair.line)}
+                    className="w-full text-left px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 hover:border-amber-500/50 flex items-center justify-between gap-2 font-mono cursor-pointer"
+                  >
+                    <span className="truncate text-slate-200">
+                      {srcAlias ? `${srcAlias}.` : ''}{pair.leftColumn} = {dstAlias ? `${dstAlias}.` : ''}{pair.rightColumn}
+                    </span>
+                    <span className="text-[10px] text-amber-300 shrink-0">L{pair.line}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </aside>
+    );
+  }
+
+  if (selectedJoinTableId && joinGraph) {
+    const tbl = joinGraph.tables.find((t) => t.id === selectedJoinTableId);
+    if (tbl) {
+      const relatedEdges = joinGraph.edges.filter(
+        (e) => e.sourceTableId === tbl.id || e.targetTableId === tbl.id
+      );
+      return (
+        <aside
+          data-testid="inspector-panel"
+          className="w-[360px] shrink-0 h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden"
+        >
+          <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                Joined Table
+              </div>
+              <div className="text-sm font-semibold text-slate-100 truncate" title={tbl.fullName}>
+                {tbl.tableName}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => selectJoinTable(null)}
+              className="p-1 rounded hover:bg-slate-800 text-slate-400 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="p-3.5 space-y-3 overflow-y-auto text-xs flex-1">
+            <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
+              <div className="text-[11px] text-slate-400">Full Name</div>
+              <div className="font-mono text-slate-100 break-all">{tbl.fullName}</div>
+              {tbl.aliases.length > 0 && (
+                <div className="flex flex-wrap gap-1 pt-1">
+                  {tbl.aliases.map((a) => (
+                    <span
+                      key={a}
+                      className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-mono text-[10px]"
+                    >
+                      alias: {a}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-slate-400">
+                Join Connections ({relatedEdges.length})
+              </div>
+              <div className="space-y-1">
+                {relatedEdges.map((edge) => {
+                  const otherId = edge.sourceTableId === tbl.id ? edge.targetTableId : edge.sourceTableId;
+                  const other = joinGraph.tables.find((t) => t.id === otherId);
+                  const cols = edge.columnPairs.map((p) => `${p.leftColumn}=${p.rightColumn}`).join(', ');
+                  const kindText =
+                    edge.joinKind === 'left' && edge.isOracleOuterPlus
+                      ? 'LEFT (+)'
+                      : edge.joinKind.toUpperCase();
+                  return (
+                    <button
+                      key={edge.id}
+                      type="button"
+                      onClick={() => selectJoinEdge(edge)}
+                      className="w-full text-left px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 hover:border-amber-500/50 space-y-0.5 cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-200 truncate">
+                          {edge.sourceTableId === tbl.id ? '→' : '←'} {other?.tableName}
+                        </span>
+                        <span className="text-[10px] font-bold text-amber-300 shrink-0">{kindText}</span>
+                      </div>
+                      {cols && <div className="text-[10px] font-mono text-slate-400 truncate">{cols}</div>}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </aside>
+      );
+    }
   }
 
   const selectedNode = selectedNodeId

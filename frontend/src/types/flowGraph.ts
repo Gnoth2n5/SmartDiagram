@@ -205,6 +205,41 @@ export interface DataLineageGraph {
   edges: LineageEdge[];
 }
 
+export type JoinEdgeKind = 'inner' | 'left' | 'right' | 'full' | 'cross';
+
+export interface JoinColumnPair {
+  leftColumn: string;
+  rightColumn: string;
+  line: number;
+}
+
+export interface JoinTableNode {
+  id: string;
+  fullName: string;
+  tableName: string;
+  server: string | null;
+  database: string | null;
+  schema: string | null;
+  aliases: string[];
+  joinColumns: string[];
+  isView: boolean;
+}
+
+export interface JoinGraphEdge {
+  id: string;
+  sourceTableId: string;
+  targetTableId: string;
+  joinKind: JoinEdgeKind;
+  isOracleOuterPlus: boolean;
+  columnPairs: JoinColumnPair[];
+  lineNumbers: number[];
+}
+
+export interface JoinGraph {
+  tables: JoinTableNode[];
+  edges: JoinGraphEdge[];
+}
+
 export interface FlowGraphDocument {
   dialect: string;
   objects: SqlObjectSummary[];
@@ -216,6 +251,7 @@ export interface FlowGraphDocument {
   diagnostics: DiagnosticItem[];
   metrics: ParseMetrics;
   lineage: DataLineageGraph | null;
+  joinGraph?: JoinGraph | null;
 }
 
 export interface SqlDialectDescriptor {

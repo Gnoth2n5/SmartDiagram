@@ -54,6 +54,7 @@ internal sealed class ProceduralFlowParserBase
         sw.Stop();
         var tableSummaries = BuildTableSummaries();
         var lineage = DataLineageBuilder.Build(_nodes);
+        var joinGraph = JoinGraphBuilder.Build(_nodes);
         var totalLines = string.IsNullOrEmpty(_rawSql) ? 0 : _rawSql.Count(c => c == '\n') + 1;
 
         return new FlowGraphDocument(
@@ -73,7 +74,8 @@ internal sealed class ProceduralFlowParserBase
                 GroupCount: _groups.Count,
                 TableCount: tableSummaries.Count,
                 CommentedBlockCount: _commentedBlocks.Count),
-            Lineage: lineage);
+            Lineage: lineage,
+            JoinGraph: joinGraph);
     }
 
     public void AddDiagnostic(DiagnosticSeverity sev, string msg, int line, int col)
@@ -247,7 +249,7 @@ internal sealed class ProceduralFlowParserBase
                 Tables: tables,
                 SqlSnippet: SliceSql(cteSpan, 220),
                 LeadingComment: ClaimLeadingComment(cteSpan.StartLine),
-                Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null),
+                Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null, ext.JoinRelations),
                 Span: cteSpan,
                 IsNoise: false));
 
@@ -333,7 +335,7 @@ internal sealed class ProceduralFlowParserBase
                     Tables: tables,
                     SqlSnippet: SliceSql(branchSpan, 220),
                     LeadingComment: ClaimLeadingComment(branchSpan.StartLine),
-                    Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null),
+                    Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null, ext.JoinRelations),
                     Span: branchSpan,
                     IsNoise: false));
 
@@ -1170,7 +1172,8 @@ internal sealed class ProceduralFlowParserBase
                 ExecTarget: execTarget,
                 IsDynamicSql: isDynamicSql,
                 TriggerTable: null,
-                TriggerEvents: null),
+                TriggerEvents: null,
+                JoinRelations: extraction.JoinRelations),
             Span: span,
             IsNoise: isNoise));
 

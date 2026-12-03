@@ -56,6 +56,7 @@ internal sealed class TSqlFlowGraphBuilder
 
         var tableSummaries = BuildTableSummaries();
         var lineage = DataLineageBuilder.Build(_nodes);
+        var joinGraph = JoinGraphBuilder.Build(_nodes);
         var totalLines = string.IsNullOrEmpty(_sql) ? 0 : _sql.Count(c => c == '\n') + 1;
 
         return new FlowGraphDocument(
@@ -76,7 +77,8 @@ internal sealed class TSqlFlowGraphBuilder
                 TableCount: tableSummaries.Count,
                 CommentedBlockCount: _commentMapper.CommentedBlocks.Count
             ),
-            Lineage: lineage
+            Lineage: lineage,
+            JoinGraph: joinGraph
         );
     }
 
@@ -320,7 +322,7 @@ internal sealed class TSqlFlowGraphBuilder
                 var cteSpan = TSqlFragmentHelpers.GetSpan(cte, _sql);
                 var ext = cte.QueryExpression is not null
                     ? _tableExtractor.Extract(cte.QueryExpression, _sql, inTriggerContext: false, externalCteNames: cteNames)
-                    : new TSqlTableExtractor.ExtractionResult(null, Array.Empty<ModelTableReference>(), Array.Empty<string>(), null);
+                    : new TSqlTableExtractor.ExtractionResult(null, Array.Empty<ModelTableReference>(), Array.Empty<string>(), null, Array.Empty<ExtractedJoinRelation>());
 
                 var tables = new List<ModelTableReference> { viewTargetRef };
                 tables.AddRange(ext.Tables);
@@ -343,7 +345,7 @@ internal sealed class TSqlFlowGraphBuilder
                     Tables: tables,
                     SqlSnippet: TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(cte, _sql), 220),
                     LeadingComment: _commentMapper.ClaimLeadingComment(cteSpan.StartLine),
-                    Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null),
+                    Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null, ext.JoinRelations),
                     Span: cteSpan,
                     IsNoise: false));
 
@@ -428,7 +430,7 @@ internal sealed class TSqlFlowGraphBuilder
                     Tables: tables,
                     SqlSnippet: TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(spec, _sql), 220),
                     LeadingComment: _commentMapper.ClaimLeadingComment(branchSpan.StartLine),
-                    Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null),
+                    Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null, ext.JoinRelations),
                     Span: branchSpan,
                     IsNoise: false));
 
@@ -909,7 +911,8 @@ internal sealed class TSqlFlowGraphBuilder
                 ExecTarget: execTarget,
                 IsDynamicSql: isDynamicSql,
                 TriggerTable: null,
-                TriggerEvents: null),
+                TriggerEvents: null,
+                JoinRelations: extraction.JoinRelations),
             Span: span,
             IsNoise: isNoise
         ));

@@ -16,8 +16,27 @@ function escapeMermaidText(text: string): string {
 
 export function generateMermaid(
   doc: FlowGraphDocument,
-  viewMode: 'execution' | 'lineage'
+  viewMode: 'execution' | 'lineage' | 'joins'
 ): string {
+  if (viewMode === 'joins' && doc.joinGraph) {
+    const lines: string[] = ['flowchart LR'];
+    for (const tbl of doc.joinGraph.tables) {
+      const tId = sanitizeId(tbl.id);
+      const aliasSuffix = tbl.aliases.length > 0 ? ` (${tbl.aliases[0]})` : '';
+      lines.push(`    ${tId}["${escapeMermaidText(tbl.tableName + aliasSuffix)}"]`);
+    }
+    for (const edge of doc.joinGraph.edges) {
+      const prefix =
+        edge.joinKind === 'left' && edge.isOracleOuterPlus ? 'LEFT (+)' : edge.joinKind.toUpperCase();
+      const cols = edge.columnPairs.map((p) => (p.leftColumn === p.rightColumn ? p.leftColumn : `${p.leftColumn}=${p.rightColumn}`)).join(', ');
+      const lbl = cols ? `${prefix}: ${cols}` : prefix;
+      lines.push(
+        `    ${sanitizeId(edge.sourceTableId)} -->|"${escapeMermaidText(lbl)}"| ${sanitizeId(edge.targetTableId)}`
+      );
+    }
+    return lines.join('\n');
+  }
+
   if (viewMode === 'lineage' && doc.lineage) {
     const lines: string[] = ['flowchart LR'];
     for (const cluster of doc.lineage.clusters) {
@@ -91,7 +110,7 @@ export function generateMarkdownReport(
   doc: FlowGraphDocument,
   fileName: string,
   workspace: WorkspaceParseResult | null,
-  viewMode: 'execution' | 'lineage'
+  viewMode: 'execution' | 'lineage' | 'joins'
 ): string {
   const title = doc.objects[0]?.name ?? fileName;
   const mermaid = generateMermaid(doc, viewMode);
@@ -103,7 +122,7 @@ export function generateMarkdownReport(
     `- **Dialect:** \`${doc.dialect}\``,
     `- **Metrics:** ${doc.metrics.nodeCount} nodes · ${doc.metrics.tableCount} tables · ${doc.metrics.parseTimeMs}ms`,
     '',
-    `## ${viewMode === 'lineage' ? 'Data Lineage Diagram' : 'Execution Flow Diagram'}`,
+    `## ${viewMode === 'lineage' ? 'Data Lineage Diagram' : viewMode === 'joins' ? 'Table Join Graph' : 'Execution Flow Diagram'}`,
     '',
     '```mermaid',
     mermaid,

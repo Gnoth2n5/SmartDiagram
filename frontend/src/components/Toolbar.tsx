@@ -4,6 +4,7 @@ import {
   ChevronsUpDown,
   Filter,
   GitFork,
+  Link2,
   Loader2,
   Network,
   Play,
@@ -115,6 +116,25 @@ export function Toolbar({ onFitView }: { onFitView: () => void }) {
           >
             <Network className="w-3 h-3" />
             Lineage
+          </button>
+          <button
+            type="button"
+            data-testid="view-joins"
+            onClick={() => setViewMode('joins')}
+            className={[
+              'flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors',
+              viewMode === 'joins'
+                ? 'bg-amber-600/30 text-amber-200 border border-amber-500/40'
+                : 'text-slate-400 hover:text-slate-200',
+            ].join(' ')}
+          >
+            <Link2 className="w-3 h-3" />
+            Joins
+            {(document?.joinGraph?.edges.length ?? 0) > 0 && (
+              <span className="text-[10px] font-mono opacity-80">
+                ({document!.joinGraph!.edges.length})
+              </span>
+            )}
           </button>
         </div>
 

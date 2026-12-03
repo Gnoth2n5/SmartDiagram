@@ -576,4 +576,55 @@ FROM [HR_SRV].[HR_DB].dbo.hr_staff e;`;
       fullPage: false,
     });
   });
+
+  test('14 - Joins view renders table join graph with join keys and Inspector sync', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByTestId('btn-parse-now')).toBeVisible();
+
+    const oracleJoinView = `CREATE OR REPLACE VIEW V_SHIPPING_SUMMARY AS
+(
+SELECT DISTINCT
+    o.order_no,
+    c.customer_name,
+    i.item_name,
+    ct.country_name
+FROM
+    ORD_HEADER o,
+    ORD_ITEM ol,
+    CUSTOMERS c,
+    ITEM_MASTER i,
+    COUNTRIES ct
+WHERE
+    o.plant = ol.plant
+    AND o.order_no = ol.order_no
+    AND o.customer_id = c.customer_id
+    AND ol.plant = i.plant
+    AND ol.item_no = i.item_no
+    AND c.country_code = ct.code(+)
+);`;
+
+    await setWorkspaceTabs(page, [
+      { fileId: 'tab-1', fileName: 'V_SHIPPING_SUMMARY.sql', dialect: 'oracle', sql: oracleJoinView },
+    ]);
+    await page.waitForTimeout(550);
+    await expect(page.getByTestId('diagnostics-banner')).toHaveCount(0);
+
+    await page.getByTestId('view-joins').click();
+    await expect(page.getByTestId('join-table')).toHaveCount(5, { timeout: 15000 });
+    await page.waitForTimeout(450);
+
+    // Click ORD_ITEM table to highlight its join neighbors and open Inspector
+    const itemNode = page.locator('[data-testid="join-table"][data-table-name="ORD_ITEM"]').first();
+    await itemNode.click({ force: true });
+    const inspector = page.getByTestId('inspector-panel');
+    await expect(inspector).toBeVisible();
+    await expect(inspector).toContainText('Join Connections');
+    await page.getByTestId('btn-fit-view').click();
+    await page.waitForTimeout(350);
+
+    await page.screenshot({
+      path: path.join(SCREENSHOTS_DIR, '14-joins-graph-view.png'),
+      fullPage: false,
+    });
+  });
 });

@@ -198,5 +198,72 @@ public class ViewSupportTests
             var src = Assert.Single(doc.Lineage.Tables, t => t.TableName == srcName);
             Assert.Contains(doc.Lineage.Edges, e => e.SourceTableId == src.Id && e.TargetTableId == vw.Id);
         }
+
+        // Verify JoinGraph for Oracle classic WHERE & (+) outer joins
+        Assert.NotNull(doc.JoinGraph);
+        Assert.Equal(4, doc.JoinGraph!.Tables.Count);
+        var ordHdr = Assert.Single(doc.JoinGraph.Tables, t => t.TableName == "ORD_HDR");
+        var ordLine = Assert.Single(doc.JoinGraph.Tables, t => t.TableName == "ORD_LINE");
+        var itemMstr = Assert.Single(doc.JoinGraph.Tables, t => t.TableName == "ITEM_MSTR");
+        var country = Assert.Single(doc.JoinGraph.Tables, t => t.TableName == "COUNTRY");
+
+        Assert.Contains("a", ordHdr.Aliases);
+        Assert.Contains("d", country.Aliases);
+        Assert.Contains("code", country.JoinColumns);
+
+        Assert.Contains(doc.JoinGraph.Edges, e =>
+            e.SourceTableId == ordHdr.Id &&
+            e.TargetTableId == ordLine.Id &&
+            e.JoinKind == JoinEdgeKind.Inner &&
+            e.ColumnPairs.Any(p => p.LeftColumn == "id" && p.RightColumn == "id"));
+
+        Assert.Contains(doc.JoinGraph.Edges, e =>
+            e.SourceTableId == ordLine.Id &&
+            e.TargetTableId == itemMstr.Id &&
+            e.JoinKind == JoinEdgeKind.Inner &&
+            e.ColumnPairs.Any(p => p.LeftColumn == "item_id" && p.RightColumn == "id"));
+
+        Assert.Contains(doc.JoinGraph.Edges, e =>
+            e.SourceTableId == ordHdr.Id &&
+            e.TargetTableId == country.Id &&
+            e.JoinKind == JoinEdgeKind.Left &&
+            e.IsOracleOuterPlus &&
+            e.ColumnPairs.Any(p => p.LeftColumn == "country" && p.RightColumn == "code"));
+    }
+
+    [Fact]
+    public void TSqlJoinGraph_ExtractsExplicitInnerAndLeftJoinKeyColumns()
+    {
+        const string sql = """
+            CREATE PROCEDURE dbo.usp_BuildOrderSummary
+            AS
+            BEGIN
+                SELECT o.OrderId, c.CustomerName, w.WarehouseName
+                FROM dbo.Orders o
+                INNER JOIN dbo.Customers c ON o.CustomerId = c.Id
+                LEFT JOIN dbo.Warehouses w ON o.PlantId = w.PlantId AND o.WhCode = w.Code;
+            END;
+            """;
+
+        var doc = new TSqlScriptDomParser().Parse(sql);
+
+        Assert.Empty(doc.Diagnostics);
+        Assert.NotNull(doc.JoinGraph);
+        Assert.Equal(3, doc.JoinGraph!.Tables.Count);
+        var orders = Assert.Single(doc.JoinGraph.Tables, t => t.TableName == "Orders");
+        var customers = Assert.Single(doc.JoinGraph.Tables, t => t.TableName == "Customers");
+        var warehouses = Assert.Single(doc.JoinGraph.Tables, t => t.TableName == "Warehouses");
+
+        Assert.Contains(doc.JoinGraph.Edges, e =>
+            e.SourceTableId == orders.Id &&
+            e.TargetTableId == customers.Id &&
+            e.JoinKind == JoinEdgeKind.Inner &&
+            e.ColumnPairs.Any(p => p.LeftColumn == "CustomerId" && p.RightColumn == "Id"));
+
+        Assert.Contains(doc.JoinGraph.Edges, e =>
+            e.SourceTableId == orders.Id &&
+            e.TargetTableId == warehouses.Id &&
+            e.JoinKind == JoinEdgeKind.Left &&
+            e.ColumnPairs.Count == 2);
     }
 }

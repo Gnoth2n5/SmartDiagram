@@ -10,7 +10,8 @@ internal sealed class TSqlTableExtractor
         ModelTableReference? TargetTable,
         IReadOnlyList<ModelTableReference> Tables,
         IReadOnlyList<string> Joins,
-        string? WhereSummary
+        string? WhereSummary,
+        IReadOnlyList<ExtractedJoinRelation> JoinRelations
     );
 
     public ExtractionResult Extract(
@@ -131,12 +132,258 @@ internal sealed class TSqlTableExtractor
             ? TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(topWhere.SearchCondition, sql), 160)
             : null;
 
+        var joinRelations = ExtractJoinRelations(fragment, namedTables, topWhere, cteNames, inTriggerContext);
+
         return new ExtractionResult(
             targetTable,
             resultTables,
             joins.Distinct(StringComparer.OrdinalIgnoreCase).Take(12).ToList(),
-            whereSummary
+            whereSummary,
+            joinRelations
         );
+    }
+
+    private static IReadOnlyList<ExtractedJoinRelation> ExtractJoinRelations(
+        TSqlFragment fragment,
+        List<NamedTableReference> namedTables,
+        WhereClause? topWhere,
+        HashSet<string> cteNames,
+        bool inTriggerContext)
+    {
+        var modelByAst = new Dictionary<NamedTableReference, ModelTableReference>(ReferenceEqualityComparer.Instance);
+        var modelByAlias = new Dictionary<string, ModelTableReference>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var astRef in namedTables)
+        {
+            var model = CreateReference(astRef, TableOperation.Read, cteNames, inTriggerContext);
+            modelByAst[astRef] = model;
+            if (!string.IsNullOrWhiteSpace(model.Alias))
+            {
+                modelByAlias.TryAdd(model.Alias, model);
+            }
+            if (!string.IsNullOrWhiteSpace(model.TableName))
+            {
+                modelByAlias.TryAdd(model.TableName, model);
+            }
+        }
+
+        if (modelByAlias.Count < 2)
+        {
+            return Array.Empty<ExtractedJoinRelation>();
+        }
+
+        var relations = new List<ExtractedJoinRelation>();
+        var explicitPairs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var collector = new JoinConditionCollector(modelByAst, modelByAlias, relations, explicitPairs);
+        fragment.Accept(collector);
+
+        if (topWhere?.SearchCondition is not null)
+        {
+            var whereEqs = new List<(string LeftAlias, string LeftCol, string RightAlias, string RightCol, int Line)>();
+            topWhere.SearchCondition.Accept(new EqualityColumnCollector(whereEqs));
+
+            var implicitGroups = new Dictionary<string, (ModelTableReference Left, ModelTableReference Right, List<JoinColumnPair> Pairs, int Line)>(StringComparer.OrdinalIgnoreCase);
+            foreach (var eq in whereEqs)
+            {
+                if (!modelByAlias.TryGetValue(eq.LeftAlias, out var leftTbl) ||
+                    !modelByAlias.TryGetValue(eq.RightAlias, out var rightTbl) ||
+                    string.Equals(leftTbl.FullName, rightTbl.FullName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var pairKeyFwd = $"{leftTbl.FullName}->{rightTbl.FullName}";
+                var pairKeyRev = $"{rightTbl.FullName}->{leftTbl.FullName}";
+                if (explicitPairs.Contains(pairKeyFwd) || explicitPairs.Contains(pairKeyRev))
+                {
+                    continue;
+                }
+
+                if (!implicitGroups.TryGetValue(pairKeyFwd, out var grp))
+                {
+                    grp = (leftTbl, rightTbl, [], eq.Line);
+                    implicitGroups[pairKeyFwd] = grp;
+                }
+                grp.Pairs.Add(new JoinColumnPair(eq.LeftCol, eq.RightCol, eq.Line));
+            }
+
+            foreach (var grp in implicitGroups.Values)
+            {
+                relations.Add(new ExtractedJoinRelation(
+                    grp.Left,
+                    grp.Right,
+                    JoinEdgeKind.Inner,
+                    false,
+                    grp.Pairs,
+                    grp.Line));
+            }
+        }
+
+        return relations;
+    }
+
+    private sealed class JoinConditionCollector(
+        Dictionary<NamedTableReference, ModelTableReference> modelByAst,
+        Dictionary<string, ModelTableReference> modelByAlias,
+        List<ExtractedJoinRelation> relations,
+        HashSet<string> explicitPairs) : TSqlFragmentVisitor
+    {
+        public override void ExplicitVisit(QualifiedJoin node)
+        {
+            var joinKind = node.QualifiedJoinType switch
+            {
+                QualifiedJoinType.Inner => JoinEdgeKind.Inner,
+                QualifiedJoinType.LeftOuter => JoinEdgeKind.Left,
+                QualifiedJoinType.RightOuter => JoinEdgeKind.Right,
+                QualifiedJoinType.FullOuter => JoinEdgeKind.Full,
+                _ => JoinEdgeKind.Inner
+            };
+
+            if (node.SecondTableReference is NamedTableReference rightAst &&
+                modelByAst.TryGetValue(rightAst, out var rightModel))
+            {
+                var eqs = new List<(string LeftAlias, string LeftCol, string RightAlias, string RightCol, int Line)>();
+                node.SearchCondition?.Accept(new EqualityColumnCollector(eqs));
+
+                var byLeftTable = new Dictionary<string, (ModelTableReference Left, List<JoinColumnPair> Pairs)>(StringComparer.OrdinalIgnoreCase);
+                foreach (var eq in eqs)
+                {
+                    if (!modelByAlias.TryGetValue(eq.LeftAlias, out var lTbl) ||
+                        !modelByAlias.TryGetValue(eq.RightAlias, out var rTbl))
+                    {
+                        continue;
+                    }
+
+                    ModelTableReference? anchor = null;
+                    string anchorCol = string.Empty;
+                    string rightCol = string.Empty;
+
+                    if (MatchesTableOrAlias(eq.RightAlias, rightModel, rTbl) && !string.Equals(lTbl.FullName, rightModel.FullName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        anchor = lTbl;
+                        anchorCol = eq.LeftCol;
+                        rightCol = eq.RightCol;
+                    }
+                    else if (MatchesTableOrAlias(eq.LeftAlias, rightModel, lTbl) && !string.Equals(rTbl.FullName, rightModel.FullName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        anchor = rTbl;
+                        anchorCol = eq.RightCol;
+                        rightCol = eq.LeftCol;
+                    }
+
+                    if (anchor is null) continue;
+
+                    if (!byLeftTable.TryGetValue(anchor.FullName, out var grp))
+                    {
+                        grp = (anchor, []);
+                        byLeftTable[anchor.FullName] = grp;
+                    }
+                    grp.Pairs.Add(new JoinColumnPair(anchorCol, rightCol, eq.Line));
+                }
+
+                if (byLeftTable.Count > 0)
+                {
+                    foreach (var grp in byLeftTable.Values)
+                    {
+                        explicitPairs.Add($"{grp.Left.FullName}->{rightModel.FullName}");
+                        relations.Add(new ExtractedJoinRelation(
+                            grp.Left,
+                            rightModel,
+                            joinKind,
+                            false,
+                            grp.Pairs,
+                            Math.Max(1, node.StartLine)));
+                    }
+                }
+                else if (FindFirstDirectTable(node.FirstTableReference, modelByAst) is { } fallbackLeft &&
+                         !string.Equals(fallbackLeft.FullName, rightModel.FullName, StringComparison.OrdinalIgnoreCase))
+                {
+                    explicitPairs.Add($"{fallbackLeft.FullName}->{rightModel.FullName}");
+                    relations.Add(new ExtractedJoinRelation(
+                        fallbackLeft,
+                        rightModel,
+                        joinKind,
+                        false,
+                        Array.Empty<JoinColumnPair>(),
+                        Math.Max(1, node.StartLine)));
+                }
+            }
+
+            base.ExplicitVisit(node);
+        }
+
+        public override void ExplicitVisit(UnqualifiedJoin node)
+        {
+            if (node.SecondTableReference is NamedTableReference rightAst &&
+                modelByAst.TryGetValue(rightAst, out var rightModel) &&
+                FindFirstDirectTable(node.FirstTableReference, modelByAst) is { } leftModel &&
+                !string.Equals(leftModel.FullName, rightModel.FullName, StringComparison.OrdinalIgnoreCase))
+            {
+                var kind = node.UnqualifiedJoinType == UnqualifiedJoinType.OuterApply
+                    ? JoinEdgeKind.Left
+                    : JoinEdgeKind.Cross;
+                explicitPairs.Add($"{leftModel.FullName}->{rightModel.FullName}");
+                relations.Add(new ExtractedJoinRelation(
+                    leftModel,
+                    rightModel,
+                    kind,
+                    false,
+                    Array.Empty<JoinColumnPair>(),
+                    Math.Max(1, node.StartLine)));
+            }
+
+            base.ExplicitVisit(node);
+        }
+
+        private static bool MatchesTableOrAlias(string qualifier, ModelTableReference rightModel, ModelTableReference resolved)
+        {
+            if (!string.Equals(resolved.FullName, rightModel.FullName, StringComparison.OrdinalIgnoreCase))
+                return false;
+            return (!string.IsNullOrWhiteSpace(rightModel.Alias) && string.Equals(qualifier, rightModel.Alias, StringComparison.OrdinalIgnoreCase))
+                || string.Equals(qualifier, rightModel.TableName, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static ModelTableReference? FindFirstDirectTable(
+            Microsoft.SqlServer.TransactSql.ScriptDom.TableReference? tr,
+            Dictionary<NamedTableReference, ModelTableReference> modelByAst)
+        {
+            return tr switch
+            {
+                NamedTableReference n when modelByAst.TryGetValue(n, out var m) => m,
+                QualifiedJoin q => FindFirstDirectTable(q.FirstTableReference, modelByAst),
+                UnqualifiedJoin u => FindFirstDirectTable(u.FirstTableReference, modelByAst),
+                JoinParenthesisTableReference p => FindFirstDirectTable(p.Join, modelByAst),
+                _ => null
+            };
+        }
+    }
+
+    private sealed class EqualityColumnCollector(
+        List<(string LeftAlias, string LeftCol, string RightAlias, string RightCol, int Line)> eqs) : TSqlFragmentVisitor
+    {
+        public override void ExplicitVisit(BooleanComparisonExpression node)
+        {
+            if (node.ComparisonType == BooleanComparisonType.Equals &&
+                node.FirstExpression is ColumnReferenceExpression leftCol &&
+                node.SecondExpression is ColumnReferenceExpression rightCol &&
+                leftCol.MultiPartIdentifier?.Identifiers is { Count: >= 2 } lIds &&
+                rightCol.MultiPartIdentifier?.Identifiers is { Count: >= 2 } rIds)
+            {
+                var lAlias = lIds[^2].Value;
+                var lCol = lIds[^1].Value;
+                var rAlias = rIds[^2].Value;
+                var rCol = rIds[^1].Value;
+                if (!string.IsNullOrWhiteSpace(lAlias) && !string.IsNullOrWhiteSpace(lCol) &&
+                    !string.IsNullOrWhiteSpace(rAlias) && !string.IsNullOrWhiteSpace(rCol) &&
+                    !string.Equals(lAlias, rAlias, StringComparison.OrdinalIgnoreCase))
+                {
+                    eqs.Add((lAlias, lCol, rAlias, rCol, Math.Max(1, node.StartLine)));
+                }
+            }
+
+            base.ExplicitVisit(node);
+        }
     }
 
     private static void CollectDirectFromAliases(

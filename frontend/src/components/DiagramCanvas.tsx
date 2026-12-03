@@ -14,14 +14,22 @@ import { filterAndContractGraph } from '../layout/filterGraph';
 import { expandCrossObjectLinks } from '../layout/expandLinks';
 import { layoutFilteredGraph, type DiagramNodeData } from '../layout/elkLayout';
 import { layoutLineageGraph, type LineageNodeData } from '../layout/lineageLayout';
+import { layoutJoinGraph, type JoinNodeData } from '../layout/joinsLayout';
 import { useDiagramStore } from '../store/useDiagramStore';
-import type { CrossObjectLink, FlowGroup, FlowNode, LineageEdge } from '../types/flowGraph';
+import type {
+  CrossObjectLink,
+  FlowGroup,
+  FlowNode,
+  JoinGraphEdge,
+  LineageEdge,
+} from '../types/flowGraph';
 import { StatementNode } from './nodes/StatementNode';
 import { DecisionNode } from './nodes/DecisionNode';
 import { GroupContainerNode } from './nodes/GroupContainerNode';
 import { TerminalNode } from './nodes/TerminalNode';
 import { LineageClusterNode } from './nodes/LineageClusterNode';
 import { LineageTableNode } from './nodes/LineageTableNode';
+import { JoinTableNode } from './nodes/JoinTableNode';
 
 const nodeTypes = {
   statement: StatementNode,
@@ -30,9 +38,10 @@ const nodeTypes = {
   terminal: TerminalNode,
   lineageCluster: LineageClusterNode,
   lineageTable: LineageTableNode,
+  joinTable: JoinTableNode,
 };
 
-type AnyNodeData = DiagramNodeData | LineageNodeData;
+type AnyNodeData = DiagramNodeData | LineageNodeData | JoinNodeData;
 
 export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
   const {
@@ -48,12 +57,16 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     selectedNodeId,
     selectedGroupId,
     selectedLineageTableId,
+    selectedJoinTableId,
+    selectedJoinEdge,
     fitViewSeq,
     error,
     selectNode,
     selectGroup,
     selectLineageTable,
     selectLineageEdge,
+    selectJoinTable,
+    selectJoinEdge,
     navigateBreadcrumb,
   } = useDiagramStore();
 
@@ -121,6 +134,34 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
       };
     }
 
+    if (viewMode === 'joins') {
+      const joinGraph = document?.joinGraph;
+      if (!joinGraph || joinGraph.tables.length === 0 || joinGraph.edges.length === 0) {
+        setRfNodes([]);
+        setRfEdges([]);
+        return;
+      }
+
+      void layoutJoinGraph(joinGraph, selectedJoinTableId, selectedJoinEdge?.id ?? null)
+        .then(({ nodes, edges }) => {
+          if (cancelled) return;
+          setRfNodes(nodes as Node<AnyNodeData>[]);
+          setRfEdges(edges);
+          const fitKey = `joins:${document?.objects[0]?.id ?? 'doc'}:${joinGraph.tables.length}:${joinGraph.edges.length}`;
+          if (lastFittedKeyRef.current !== fitKey) {
+            lastFittedKeyRef.current = fitKey;
+            setLayoutSeq((s) => s + 1);
+          }
+        })
+        .catch((err) => {
+          console.error('Joins ELK layout failed:', err);
+        });
+
+      return () => {
+        cancelled = true;
+      };
+    }
+
     if (!filtered) {
       setRfNodes([]);
       setRfEdges([]);
@@ -179,6 +220,8 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     viewMode,
     activeLineage,
     selectedLineageTableId,
+    selectedJoinTableId,
+    selectedJoinEdge,
     filtered,
     collapsedGroupIds,
     focusedEntity,
@@ -276,6 +319,8 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
             selectLineageTable(node.id);
           } else if (data.itemType === 'lineageCluster') {
             selectLineageTable(null);
+          } else if (data.itemType === 'joinTable') {
+            selectJoinTable(node.id);
           } else if (data.itemType === 'group') {
             selectGroup(node.id, true);
           } else {
@@ -283,14 +328,17 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
           }
         }}
         onEdgeClick={(_, edge) => {
-          const le = (edge.data as { lineageEdge?: LineageEdge } | undefined)?.lineageEdge;
-          if (le) {
-            selectLineageEdge(le);
+          const edgeData = edge.data as { lineageEdge?: LineageEdge; joinEdge?: JoinGraphEdge } | undefined;
+          if (edgeData?.lineageEdge) {
+            selectLineageEdge(edgeData.lineageEdge);
+          } else if (edgeData?.joinEdge) {
+            selectJoinEdge(edgeData.joinEdge);
           }
         }}
         onPaneClick={() => {
           selectNode(null, false);
           selectLineageTable(null);
+          selectJoinTable(null);
         }}
         minZoom={0.04}
         maxZoom={2}
@@ -307,6 +355,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
             if (!d) return '#334155';
             if (d.itemType === 'lineageCluster') return '#1e1b4b';
             if (d.itemType === 'lineageTable') return '#0ea5e9';
+            if (d.itemType === 'joinTable') return '#f59e0b';
             if (d.itemType === 'group') return '#1e293b';
             switch (d.flowNode.kind) {
               case 'insert':
@@ -344,13 +393,20 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
                 <span className="w-2 h-2 rounded-full bg-violet-400" /> EXEC
               </span>
             </div>
-          ) : (
+          ) : viewMode === 'lineage' ? (
             <div className="px-2.5 py-1 rounded-md bg-slate-900/90 border border-slate-800 text-[11px] text-slate-300 flex items-center gap-3 shadow">
               <span className="font-semibold text-indigo-300">Data Lineage</span>
               <span className="text-slate-400">R Read</span>
               <span className="text-emerald-300">I Insert</span>
               <span className="text-sky-300">U Update</span>
               <span className="text-rose-300">D Delete</span>
+            </div>
+          ) : (
+            <div className="px-2.5 py-1 rounded-md bg-slate-900/90 border border-slate-800 text-[11px] text-slate-300 flex items-center gap-3 shadow">
+              <span className="font-semibold text-amber-300">Join Graph</span>
+              <span className="text-sky-300">─── INNER</span>
+              <span className="text-amber-300">┄┄ LEFT (+) / RIGHT</span>
+              <span className="text-purple-300">┄┄ FULL</span>
             </div>
           )}
         </Panel>
@@ -367,7 +423,9 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
           <div className="px-4 py-3 rounded-xl bg-slate-900/90 border border-slate-800 text-sm text-slate-400">
             {viewMode === 'lineage'
               ? 'No table data flow detected in this script.'
-              : 'Paste or write SQL on the left to visualize the execution flow.'}
+              : viewMode === 'joins'
+                ? 'No table JOIN relationships detected in this script.'
+                : 'Paste or write SQL on the left to visualize the execution flow.'}
           </div>
         </div>
       )}
