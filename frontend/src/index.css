@@ -1,0 +1,50 @@
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+.monaco-highlighted-span {
+  background-color: rgba(34, 211, 238, 0.18) !important;
+  border-left: 3px solid #22d3ee !important;
+}
+
+.monaco-highlighted-glyph {
+  background-color: #22d3ee;
+  width: 4px !important;
+  margin-left: 2px;
+}
+
+.react-flow__node {
+  cursor: pointer;
+}
+
+.react-flow__controls {
+  background: #0f172a !important;
+  border: 1px solid #334155 !important;
+  border-radius: 0.5rem !important;
+  overflow: hidden;
+}
+
+.react-flow__controls-button {
+  background: #0f172a !important;
+  color: #cbd5e1 !important;
+  border-bottom: 1px solid #1e293b !important;
+}
+
+.react-flow__controls-button:hover {
+  background: #1e293b !important;
+  color: #f8fafc !important;
+}
+
+.react-flow__minimap {
+  background: #0f172a !important;
+  border: 1px solid #334155 !important;
+  border-radius: 0.5rem !important;
+}
