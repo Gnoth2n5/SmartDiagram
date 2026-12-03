@@ -189,6 +189,8 @@ export interface LineageTableNode {
   isView?: boolean;
 }
 
+export type LineageEdgeKind = 'direct' | 'variableData' | 'conditionGuard';
+
 export interface LineageEdge {
   id: string;
   sourceTableId: string;
@@ -197,6 +199,8 @@ export interface LineageEdge {
   stepCount: number;
   sourceNodeIds: string[];
   lineNumbers: number[];
+  edgeKind?: LineageEdgeKind;
+  viaVariables?: string[] | null;
 }
 
 export interface DataLineageGraph {
@@ -213,6 +217,20 @@ export interface JoinColumnPair {
   line: number;
 }
 
+export interface SelectedColumnInfo {
+  outputName: string;
+  expression: string;
+  sourceTable: string | null;
+  sourceColumn: string | null;
+  line: number;
+}
+
+export interface ViewProjectionSummary {
+  viewName: string;
+  columns: SelectedColumnInfo[];
+  startLine: number;
+}
+
 export interface JoinTableNode {
   id: string;
   fullName: string;
@@ -223,6 +241,7 @@ export interface JoinTableNode {
   aliases: string[];
   joinColumns: string[];
   isView: boolean;
+  selectedColumns?: string[] | null;
 }
 
 export interface JoinGraphEdge {
@@ -238,6 +257,7 @@ export interface JoinGraphEdge {
 export interface JoinGraph {
   tables: JoinTableNode[];
   edges: JoinGraphEdge[];
+  projections?: ViewProjectionSummary[] | null;
 }
 
 export interface FlowGraphDocument {

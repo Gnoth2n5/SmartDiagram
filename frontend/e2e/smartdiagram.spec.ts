@@ -3,7 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const SCREENSHOTS_DIR = path.resolve(import.meta.dirname, 'screenshots');
-const PROCEDURE_SQL = fs.readFileSync(path.resolve(import.meta.dirname, '../../procedure.sql'), 'utf-8');
+const PROCEDURE_SQL_PATH = fs.existsSync(path.resolve(import.meta.dirname, '../../SQL-Test/t-sql_procedure.sql'))
+  ? path.resolve(import.meta.dirname, '../../SQL-Test/t-sql_procedure.sql')
+  : path.resolve(import.meta.dirname, '../../procedure.sql');
+const PROCEDURE_SQL = fs.readFileSync(PROCEDURE_SQL_PATH, 'utf-8');
 
 const CHILD_PROC_SQL = `CREATE PROCEDURE [dbo].[P_EmpSyn_PlantControl_v25062501]
 AS
@@ -620,10 +623,17 @@ WHERE
     await expect(page.getByTestId('join-table')).toHaveCount(5, { timeout: 15000 });
     await page.waitForTimeout(450);
 
-    // Click ORD_ITEM table to highlight its join neighbors and open Inspector
+    // Inspect View SELECT output projection panel
+    const projBtn = page.getByTestId('btn-view-projection');
+    await expect(projBtn).toContainText('V_SHIPPING_SUMMARY (4 cols)');
+    await projBtn.click();
+    const inspector = page.getByTestId('inspector-panel');
+    await expect(inspector).toContainText('VIEW SELECT OUTPUT (4)');
+    await expect(inspector.getByTestId('projection-col-row')).toHaveCount(4);
+
+    // Click ORD_ITEM table to highlight its join neighbors and check Selected Columns + Join Connections
     const itemNode = page.locator('[data-testid="join-table"][data-table-name="ORD_ITEM"]').first();
     await itemNode.click({ force: true });
-    const inspector = page.getByTestId('inspector-panel');
     await expect(inspector).toBeVisible();
     await expect(inspector).toContainText('Join Connections');
     await page.getByTestId('btn-fit-view').click();
@@ -631,6 +641,94 @@ WHERE
 
     await page.screenshot({
       path: path.join(SCREENSHOTS_DIR, '14-joins-graph-view.png'),
+      fullPage: false,
+    });
+  });
+
+  test('15 - Oracle anonymous block parses all DML and renders indirect ConditionGuard lineage', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByTestId('btn-parse-now')).toBeVisible();
+
+    const oracleAnonSql = `declare
+  v_order_id VARCHAR2(100) := 'ORD-1001';
+  v_cnt1     NUMBER;
+  v_cnt2     NUMBER;
+begin
+  if v_order_id is null then
+    raise_application_error(-20001, 'order_id is required');
+  end if;
+
+  select count(*)
+    into v_cnt1
+    from app.orders a
+   where a.order_id = v_order_id
+     and a.status = 'Open';
+
+  select count(*)
+    into v_cnt2
+    from app.shipments a
+   where a.order_id = v_order_id
+     and a.status = 'Open';
+
+  if v_cnt1 = 1 and v_cnt2 = 1 then
+    update app.orders a
+       set a.status = 'Pending'
+     where a.order_id = v_order_id
+       and a.status = 'Open';
+
+    update app.shipments a
+       set a.status = 'Assign'
+     where a.order_id = v_order_id
+       and a.status = 'Open';
+  end if;
+
+exception
+  when others then
+    dbms_output.put_line('Error: ' || SQLERRM);
+end;`;
+
+    await setWorkspaceTabs(page, [
+      { fileId: 'tab-1', fileName: 'anon_block.sql', dialect: 'oracle', sql: oracleAnonSql },
+    ]);
+    await page.waitForTimeout(550);
+    await expect(page.getByTestId('diagnostics-banner')).toHaveCount(0);
+
+    await page.getByTestId('view-lineage').click();
+    await expect(page.getByTestId('lineage-table')).toHaveCount(2, { timeout: 15000 });
+    await expect(page.getByTestId('toggle-indirect-lineage')).toContainText('Indirect (2)');
+    await page.getByTestId('btn-fit-view').click();
+    await page.waitForTimeout(450);
+
+    const ordersNode = page.locator('[data-testid="lineage-table"]', { hasText: 'orders' }).first();
+    const shipmentsNode = page.locator('[data-testid="lineage-table"]', { hasText: 'shipments' }).first();
+    await expect(ordersNode).toContainText('2x');
+    await expect(ordersNode).toContainText('R');
+    await expect(ordersNode).toContainText('U');
+    await expect(shipmentsNode).toContainText('2x');
+    await expect(shipmentsNode).toContainText('R');
+    await expect(shipmentsNode).toContainText('U');
+
+    // Click an indirect edge to inspect ConditionGuard details & variables
+    await page.locator('.react-flow__edge').first().dispatchEvent('click');
+    const inspector = page.getByTestId('inspector-panel');
+    await expect(inspector).toBeVisible();
+    await expect(inspector).toContainText('Condition Guard');
+    await expect(inspector.getByTestId('inspector-via-var').first()).toBeVisible();
+
+    // Toggle indirect edges off then back on
+    await page.getByTestId('toggle-indirect-lineage').click();
+    await page.waitForTimeout(300);
+    await expect(page.locator('.react-flow__edge')).toHaveCount(0);
+
+    await page.getByTestId('toggle-indirect-lineage').click();
+    await page.waitForTimeout(350);
+    await expect(page.locator('.react-flow__edge')).toHaveCount(2);
+
+    await page.getByTestId('btn-fit-view').click();
+    await page.waitForTimeout(350);
+
+    await page.screenshot({
+      path: path.join(SCREENSHOTS_DIR, '15-oracle-anonymous-indirect-lineage.png'),
       fullPage: false,
     });
   });

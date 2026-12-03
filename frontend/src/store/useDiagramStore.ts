@@ -3,6 +3,7 @@ import type {
   FlowGraphDocument,
   JoinGraphEdge,
   LineageEdge,
+  ViewProjectionSummary,
   WorkspaceFileInput,
   WorkspaceParseResult,
 } from '../types/flowGraph';
@@ -71,6 +72,7 @@ interface DiagramState {
   isLoading: boolean;
   error: string | null;
   filters: NoiseFilters;
+  showIndirectLineage: boolean;
   collapsedGroupIds: string[];
   selectedNodeId: string | null;
   selectedGroupId: string | null;
@@ -78,6 +80,7 @@ interface DiagramState {
   selectedLineageEdge: LineageEdge | null;
   selectedJoinTableId: string | null;
   selectedJoinEdge: JoinGraphEdge | null;
+  selectedJoinProjection: ViewProjectionSummary | null;
   focusedEntity: FocusedEntity | null;
   syncCursorToDiagram: boolean;
   jumpToLineRequest: { line: number; endLine: number; seq: number } | null;
@@ -101,6 +104,7 @@ interface DiagramState {
   navigateBreadcrumb: (index: number) => void;
 
   toggleFilter: (key: keyof NoiseFilters) => void;
+  toggleIndirectLineage: () => void;
   toggleGroupCollapse: (groupId: string) => void;
   collapseAllGroups: () => void;
   expandAllGroups: () => void;
@@ -110,6 +114,7 @@ interface DiagramState {
   selectLineageEdge: (edge: LineageEdge | null) => void;
   selectJoinTable: (tableId: string | null) => void;
   selectJoinEdge: (edge: JoinGraphEdge | null) => void;
+  selectJoinProjection: (proj: ViewProjectionSummary | null) => void;
   setFocusedEntity: (entity: FocusedEntity | null) => void;
   setSyncCursorToDiagram: (enabled: boolean) => void;
   requestJumpToLine: (line: number, endLine?: number) => void;
@@ -137,6 +142,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
     showDeclare: true,
     showCommentedBlocks: false,
   },
+  showIndirectLineage: true,
   collapsedGroupIds: [],
   selectedNodeId: null,
   selectedGroupId: null,
@@ -144,6 +150,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
   selectedLineageEdge: null,
   selectedJoinTableId: null,
   selectedJoinEdge: null,
+  selectedJoinProjection: null,
   focusedEntity: null,
   syncCursorToDiagram: true,
   jumpToLineRequest: null,
@@ -350,6 +357,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
       selectedLineageEdge: null,
       selectedJoinTableId: null,
       selectedJoinEdge: null,
+      selectedJoinProjection: null,
       fitViewSeq: state.fitViewSeq + 1,
     })),
 
@@ -417,6 +425,10 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
     }));
   },
 
+  toggleIndirectLineage: () => {
+    set((state) => ({ showIndirectLineage: !state.showIndirectLineage }));
+  },
+
   toggleGroupCollapse: (groupId) => {
     set((state) => {
       const exists = state.collapsedGroupIds.includes(groupId);
@@ -448,6 +460,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
       selectedLineageEdge: null,
       selectedJoinTableId: null,
       selectedJoinEdge: null,
+      selectedJoinProjection: null,
       jumpToLineRequest:
         jumpEditor && node
           ? {
@@ -469,6 +482,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
       selectedLineageEdge: null,
       selectedJoinTableId: null,
       selectedJoinEdge: null,
+      selectedJoinProjection: null,
       jumpToLineRequest:
         jumpEditor && grp
           ? {
@@ -486,6 +500,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
       selectedLineageEdge: null,
       selectedJoinTableId: null,
       selectedJoinEdge: null,
+      selectedJoinProjection: null,
       selectedNodeId: null,
       selectedGroupId: null,
     });
@@ -497,6 +512,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
       selectedLineageTableId: null,
       selectedJoinTableId: null,
       selectedJoinEdge: null,
+      selectedJoinProjection: null,
       selectedNodeId: null,
       selectedGroupId: null,
       jumpToLineRequest:
@@ -514,6 +530,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
     set({
       selectedJoinTableId: tableId,
       selectedJoinEdge: null,
+      selectedJoinProjection: null,
       selectedLineageTableId: null,
       selectedLineageEdge: null,
       selectedNodeId: null,
@@ -525,6 +542,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
     set((state) => ({
       selectedJoinEdge: edge,
       selectedJoinTableId: null,
+      selectedJoinProjection: null,
       selectedLineageTableId: null,
       selectedLineageEdge: null,
       selectedNodeId: null,
@@ -538,6 +556,18 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
             }
           : state.jumpToLineRequest,
     }));
+  },
+
+  selectJoinProjection: (proj) => {
+    set({
+      selectedJoinProjection: proj,
+      selectedJoinTableId: null,
+      selectedJoinEdge: null,
+      selectedLineageTableId: null,
+      selectedLineageEdge: null,
+      selectedNodeId: null,
+      selectedGroupId: null,
+    });
   },
 
   setFocusedEntity: (entity) => set({ focusedEntity: entity }),

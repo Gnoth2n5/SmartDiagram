@@ -5,7 +5,9 @@ import {
   Check,
   Copy,
   Database,
+  Eye,
   MessageSquareText,
+  Search,
   Server,
   X,
 } from 'lucide-react';
@@ -21,14 +23,17 @@ export function InspectorPanel() {
     selectedLineageEdge,
     selectedJoinTableId,
     selectedJoinEdge,
+    selectedJoinProjection,
     selectNode,
     selectLineageTable,
     selectJoinTable,
     selectJoinEdge,
+    selectJoinProjection,
     requestJumpToLine,
     setFocusedEntity,
   } = useDiagramStore();
   const [copied, setCopied] = useState(false);
+  const [projFilter, setProjFilter] = useState('');
 
   if (!document) return null;
 
@@ -162,6 +167,23 @@ export function InspectorPanel() {
   if (selectedLineageEdge && lineage) {
     const src = lineage.tables.find((t) => t.id === selectedLineageEdge.sourceTableId);
     const dst = lineage.tables.find((t) => t.id === selectedLineageEdge.targetTableId);
+    const edgeKind = selectedLineageEdge.edgeKind ?? 'direct';
+    const headerTitle =
+      edgeKind === 'variableData'
+        ? `Variable Data Flow (${selectedLineageEdge.operation})`
+        : edgeKind === 'conditionGuard'
+          ? `Condition Guard (${selectedLineageEdge.operation})`
+          : `Data Flow (${selectedLineageEdge.operation})`;
+    const headerClass =
+      edgeKind === 'variableData'
+        ? 'text-[10px] font-bold uppercase tracking-wider text-purple-400'
+        : edgeKind === 'conditionGuard'
+          ? 'text-[10px] font-bold uppercase tracking-wider text-amber-400'
+          : 'text-[10px] font-bold uppercase tracking-wider text-emerald-400';
+    const relatedNodes = selectedLineageEdge.sourceNodeIds
+      .map((id) => document.nodes.find((n) => n.id === id))
+      .filter((n): n is NonNullable<typeof n> => Boolean(n));
+
     return (
       <aside
         data-testid="inspector-panel"
@@ -169,9 +191,7 @@ export function InspectorPanel() {
       >
         <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
-              Data Flow ({selectedLineageEdge.operation})
-            </div>
+            <div className={headerClass}>{headerTitle}</div>
             <div className="text-sm font-semibold text-slate-100 truncate">
               {src?.tableName} → {dst?.tableName}
             </div>
@@ -184,17 +204,157 @@ export function InspectorPanel() {
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="p-3.5 space-y-2 text-xs">
-          <div className="text-[11px] text-slate-400">Occurrences ({selectedLineageEdge.lineNumbers.length})</div>
-          <div className="flex flex-wrap gap-1.5">
-            {selectedLineageEdge.lineNumbers.map((line) => (
+        <div className="p-3.5 space-y-3 overflow-y-auto text-xs flex-1">
+          {selectedLineageEdge.viaVariables && selectedLineageEdge.viaVariables.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-slate-400">Via Variables</div>
+              <div className="flex flex-wrap gap-1.5">
+                {selectedLineageEdge.viaVariables.map((v) => (
+                  <span
+                    key={v}
+                    data-testid="inspector-via-var"
+                    className={[
+                      'px-2 py-0.5 rounded font-mono text-[11px] border',
+                      edgeKind === 'conditionGuard'
+                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                        : 'bg-purple-500/15 text-purple-300 border-purple-500/35',
+                    ].join(' ')}
+                  >
+                    {v}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-semibold text-slate-400">
+              Occurrences ({selectedLineageEdge.lineNumbers.length})
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {selectedLineageEdge.lineNumbers.map((line) => (
+                <button
+                  key={line}
+                  type="button"
+                  onClick={() => requestJumpToLine(line, line)}
+                  className="px-2 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 font-mono cursor-pointer"
+                >
+                  L{line}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {relatedNodes.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-slate-400">
+                Related SQL Steps ({relatedNodes.length})
+              </div>
+              <div className="space-y-1">
+                {relatedNodes.map((n) => (
+                  <button
+                    key={n.id}
+                    type="button"
+                    onClick={() => requestJumpToLine(n.span.startLine, n.span.endLine)}
+                    className="w-full text-left px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 hover:border-cyan-500/40 flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <span className="truncate text-slate-200">
+                      <strong className="uppercase text-[10px] text-cyan-400 mr-1.5">{n.kind}</strong>
+                      {n.label}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-400 shrink-0">
+                      L{n.span.startLine}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </aside>
+    );
+  }
+
+  const joinGraph = document.joinGraph ?? null;
+
+  if (selectedJoinProjection && joinGraph) {
+    const q = projFilter.trim().toLowerCase();
+    const filteredCols = q
+      ? selectedJoinProjection.columns.filter(
+          (c) =>
+            c.outputName.toLowerCase().includes(q) ||
+            c.expression.toLowerCase().includes(q) ||
+            (c.sourceTable ?? '').toLowerCase().includes(q) ||
+            (c.sourceColumn ?? '').toLowerCase().includes(q)
+        )
+      : selectedJoinProjection.columns;
+
+    return (
+      <aside
+        data-testid="inspector-panel"
+        className="w-[360px] shrink-0 h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden"
+      >
+        <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-cyan-400">
+              <Eye className="w-3 h-3" />
+              <span>VIEW SELECT OUTPUT ({selectedJoinProjection.columns.length})</span>
+            </div>
+            <div className="text-sm font-semibold text-slate-100 truncate">
+              {selectedJoinProjection.viewName}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => selectJoinProjection(null)}
+            className="p-1 rounded hover:bg-slate-800 text-slate-400 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-3.5 space-y-2.5 overflow-y-auto text-xs flex-1">
+          {selectedJoinProjection.columns.length > 6 && (
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={projFilter}
+                onChange={(e) => setProjFilter(e.target.value)}
+                placeholder="Filter columns or source tables..."
+                className="w-full pl-8 pr-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500/60"
+              />
+            </div>
+          )}
+
+          <div className="space-y-1">
+            {filteredCols.map((col, idx) => (
               <button
-                key={line}
+                key={`${col.outputName}-${idx}`}
                 type="button"
-                onClick={() => requestJumpToLine(line, line)}
-                className="px-2 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 font-mono cursor-pointer"
+                data-testid="projection-col-row"
+                onClick={() => requestJumpToLine(col.line, col.line)}
+                className="w-full text-left px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 hover:border-cyan-500/50 space-y-0.5 cursor-pointer"
               >
-                L{line}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono font-semibold text-slate-100 truncate">
+                    <span className="text-slate-500 mr-1.5 text-[10px]">#{idx + 1}</span>
+                    {col.outputName}
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {col.sourceTable && (
+                      <span className="px-1.5 py-0.2 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-mono text-[10px] max-w-[140px] truncate">
+                        {col.sourceColumn ? `${col.sourceTable}.${col.sourceColumn}` : col.sourceTable}
+                      </span>
+                    )}
+                    <span className="font-mono text-[10px] text-slate-400">L{col.line}</span>
+                  </div>
+                </div>
+                {col.expression && col.expression.toLowerCase() !== col.outputName.toLowerCase() && (
+                  <div className="text-[10px] font-mono text-slate-400 truncate" title={col.expression}>
+                    {col.expression}
+                  </div>
+                )}
               </button>
             ))}
           </div>
@@ -202,8 +362,6 @@ export function InspectorPanel() {
       </aside>
     );
   }
-
-  const joinGraph = document.joinGraph ?? null;
 
   if (selectedJoinEdge && joinGraph) {
     const src = joinGraph.tables.find((t) => t.id === selectedJoinEdge.sourceTableId);
@@ -322,6 +480,24 @@ export function InspectorPanel() {
                 </div>
               )}
             </div>
+
+            {tbl.selectedColumns && tbl.selectedColumns.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold text-slate-400">
+                  Selected Columns ({tbl.selectedColumns.length})
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {tbl.selectedColumns.map((col) => (
+                    <span
+                      key={col}
+                      className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-mono text-[10px]"
+                    >
+                      {col}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <div className="text-[11px] font-semibold text-slate-400">

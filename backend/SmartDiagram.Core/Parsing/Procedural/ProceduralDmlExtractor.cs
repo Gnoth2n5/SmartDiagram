@@ -1,3 +1,4 @@
+using System.Text;
 using SmartDiagram.Core.Models;
 
 namespace SmartDiagram.Core.Parsing.Procedural;
@@ -9,14 +10,27 @@ internal static class ProceduralDmlExtractor
         IReadOnlyList<TableReference> Tables,
         IReadOnlyList<string> Joins,
         string? WhereSummary,
-        IReadOnlyList<ExtractedJoinRelation> JoinRelations
+        IReadOnlyList<ExtractedJoinRelation> JoinRelations,
+        IReadOnlyList<SelectedColumnInfo>? SelectedColumns = null,
+        IReadOnlyDictionary<string, List<string>>? SelectedColumnsByTable = null
+    );
+
+    private sealed record ScopeAnalysisResult(
+        TableReference? PrimaryAnchor,
+        IReadOnlyList<SelectedColumnInfo> FirstBranchProjections
     );
 
     private static readonly HashSet<string> StopKeywords = new(StringComparer.OrdinalIgnoreCase)
     {
         "SET", "WHERE", "VALUES", "SELECT", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS",
         "ON", "USING", "RETURNING", "INTO", "AS", "GROUP", "ORDER", "HAVING", "LIMIT", "FETCH",
-        "UNION", "INTERSECT", "EXCEPT", "WHEN", "THEN", "ELSE", "END", "FROM", "AND", "OR"
+        "UNION", "INTERSECT", "EXCEPT", "WHEN", "THEN", "ELSE", "END", "FROM", "AND", "OR", "BULK"
+    };
+
+    private static readonly HashSet<string> NonAliasKeywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "END", "NULL", "TRUE", "FALSE", "FROM", "INTO", "WHERE", "AS", "AND", "OR", "NOT", "IS", "IN",
+        "CASE", "WHEN", "THEN", "ELSE", "DISTINCT", "ALL", "UNIQUE"
     };
 
     public static ExtractionResult Extract(
@@ -32,19 +46,20 @@ internal static class ProceduralDmlExtractor
                 cteNames.Add(name);
             }
         }
+
         var tables = new List<TableReference>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var joins = new List<string>();
-        var allAliases = new Dictionary<string, TableReference>(StringComparer.OrdinalIgnoreCase);
         var joinRelations = new List<ExtractedJoinRelation>();
+        var selectedColumnsByTable = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        IReadOnlyList<SelectedColumnInfo> topProjections = Array.Empty<SelectedColumnInfo>();
         TableReference? targetTable = null;
 
         if (tokens.Count == 0)
         {
-            return new ExtractionResult(null, tables, joins, null, joinRelations);
+            return new ExtractionResult(null, tables, joins, null, joinRelations, topProjections, selectedColumnsByTable);
         }
 
-        // Skip leading WITH ... CTE header to determine primary DML verb
         var verbIdx = FindPrimaryVerbIndex(tokens);
         var first = verbIdx < tokens.Count ? tokens[verbIdx] : tokens[0];
 
@@ -60,7 +75,10 @@ internal static class ProceduralDmlExtractor
                 AddUnique(tables, seen, targetTable);
                 pos = parsed.Value.NextIdx;
             }
-            CollectReadTablesFromClause(tokens, pos, cteNames, inTriggerContext, tables, seen, joins, null, allAliases, joinRelations);
+            var scope = AnalyzeQueryScope(
+                tokens, pos, cteNames, inTriggerContext,
+                tables, seen, joins, joinRelations, selectedColumnsByTable, updateAliasMap: null);
+            topProjections = scope.FirstBranchProjections;
         }
         else if (first.IsKeyword("UPDATE"))
         {
@@ -70,9 +88,10 @@ internal static class ProceduralDmlExtractor
             {
                 targetTable = parsed.Value.Ref;
                 pos = parsed.Value.NextIdx;
-                // Check MySQL / PG alias target in multi-table UPDATE: e.g. UPDATE a INNER JOIN real_tbl a
                 var aliasMap = new Dictionary<string, TableReference>(StringComparer.OrdinalIgnoreCase);
-                CollectReadTablesFromClause(tokens, pos, cteNames, inTriggerContext, tables, seen, joins, aliasMap, allAliases, joinRelations);
+                AnalyzeQueryScope(
+                    tokens, pos, cteNames, inTriggerContext,
+                    tables, seen, joins, joinRelations, selectedColumnsByTable, updateAliasMap: aliasMap);
                 if (targetTable.Schema is null && targetTable.Database is null && targetTable.Server is null &&
                     aliasMap.TryGetValue(targetTable.TableName, out var resolved))
                 {
@@ -86,7 +105,6 @@ internal static class ProceduralDmlExtractor
             var pos = verbIdx + 1;
             if (pos < tokens.Count && !tokens[pos].IsKeyword("FROM") && tokens[pos].IsIdentOrWord)
             {
-                // DELETE alias FROM real_table alias ...
                 var aliasName = tokens[pos].Value;
                 pos++;
                 if (pos < tokens.Count && tokens[pos].IsKeyword("FROM")) pos++;
@@ -97,7 +115,9 @@ internal static class ProceduralDmlExtractor
                     AddUnique(tables, seen, targetTable);
                     pos = parsed.Value.NextIdx;
                     var aliasMap = new Dictionary<string, TableReference>(StringComparer.OrdinalIgnoreCase);
-                    CollectReadTablesFromClause(tokens, pos, cteNames, inTriggerContext, tables, seen, joins, aliasMap, allAliases, joinRelations);
+                    AnalyzeQueryScope(
+                        tokens, pos, cteNames, inTriggerContext,
+                        tables, seen, joins, joinRelations, selectedColumnsByTable, updateAliasMap: aliasMap);
                     if (!string.Equals(aliasName, targetTable.TableName, StringComparison.OrdinalIgnoreCase) &&
                         aliasMap.TryGetValue(aliasName, out var resolved))
                     {
@@ -113,7 +133,9 @@ internal static class ProceduralDmlExtractor
                 {
                     targetTable = parsed.Value.Ref;
                     AddUnique(tables, seen, targetTable);
-                    CollectReadTablesFromClause(tokens, parsed.Value.NextIdx, cteNames, inTriggerContext, tables, seen, joins, null, allAliases, joinRelations);
+                    AnalyzeQueryScope(
+                        tokens, parsed.Value.NextIdx, cteNames, inTriggerContext,
+                        tables, seen, joins, joinRelations, selectedColumnsByTable, updateAliasMap: null);
                 }
             }
         }
@@ -126,7 +148,9 @@ internal static class ProceduralDmlExtractor
             {
                 targetTable = parsed.Value.Ref;
                 AddUnique(tables, seen, targetTable);
-                CollectReadTablesFromClause(tokens, parsed.Value.NextIdx, cteNames, inTriggerContext, tables, seen, joins, null, allAliases, joinRelations);
+                AnalyzeQueryScope(
+                    tokens, parsed.Value.NextIdx, cteNames, inTriggerContext,
+                    tables, seen, joins, joinRelations, selectedColumnsByTable, updateAliasMap: null);
             }
         }
         else if (first.IsKeyword("CREATE") || first.IsKeyword("TRUNCATE") || first.IsKeyword("DROP"))
@@ -150,22 +174,684 @@ internal static class ProceduralDmlExtractor
         }
         else
         {
-            CollectReadTablesFromClause(tokens, 0, cteNames, inTriggerContext, tables, seen, joins, null, allAliases, joinRelations);
+            var scope = AnalyzeQueryScope(
+                tokens, verbIdx, cteNames, inTriggerContext,
+                tables, seen, joins, joinRelations, selectedColumnsByTable, updateAliasMap: null);
+            topProjections = scope.FirstBranchProjections;
         }
 
-        if (tables.Count >= 2)
-        {
-            CollectImplicitWhereJoins(tokens, allAliases, joins, joinRelations);
-        }
-
-        // Also detect :NEW / :OLD or NEW.col / OLD.col references in trigger context
         if (inTriggerContext)
         {
             DetectTriggerVirtualTables(tokens, tables, seen);
         }
 
         var whereSummary = ExtractWhereSummary(tokens);
-        return new ExtractionResult(targetTable, tables, joins.Distinct(StringComparer.OrdinalIgnoreCase).Take(16).ToList(), whereSummary, joinRelations);
+        return new ExtractionResult(
+            targetTable,
+            tables,
+            joins.Distinct(StringComparer.OrdinalIgnoreCase).Take(16).ToList(),
+            whereSummary,
+            joinRelations,
+            topProjections,
+            selectedColumnsByTable);
+    }
+
+    private static ScopeAnalysisResult AnalyzeQueryScope(
+        IReadOnlyList<SqlToken> tokens,
+        int startIdx,
+        HashSet<string> cteNames,
+        bool inTriggerContext,
+        List<TableReference> tables,
+        HashSet<string> seen,
+        List<string> joins,
+        List<ExtractedJoinRelation> joinRelations,
+        Dictionary<string, List<string>> selectedColumnsByTable,
+        Dictionary<string, TableReference>? updateAliasMap)
+    {
+        if (startIdx >= tokens.Count)
+        {
+            return new ScopeAnalysisResult(null, Array.Empty<SelectedColumnInfo>());
+        }
+
+        var slice = UnwrapOuterParens(tokens.Skip(startIdx).ToList());
+        if (slice.Count == 0)
+        {
+            return new ScopeAnalysisResult(null, Array.Empty<SelectedColumnInfo>());
+        }
+
+        var branches = SplitTopLevelSetBranches(slice);
+        TableReference? primaryAnchor = null;
+        IReadOnlyList<SelectedColumnInfo> firstBranchProjections = Array.Empty<SelectedColumnInfo>();
+
+        for (var bIdx = 0; bIdx < branches.Count; bIdx++)
+        {
+            var branch = UnwrapOuterParens(branches[bIdx]);
+            if (branch.Count == 0) continue;
+
+            var res = AnalyzeSingleBranch(
+                branch, cteNames, inTriggerContext,
+                tables, seen, joins, joinRelations, selectedColumnsByTable,
+                bIdx == 0 ? updateAliasMap : null);
+
+            if (bIdx == 0)
+            {
+                primaryAnchor = res.PrimaryAnchor;
+                firstBranchProjections = res.FirstBranchProjections;
+            }
+            else if (primaryAnchor is null)
+            {
+                primaryAnchor = res.PrimaryAnchor;
+            }
+        }
+
+        return new ScopeAnalysisResult(primaryAnchor, firstBranchProjections);
+    }
+
+    private static ScopeAnalysisResult AnalyzeSingleBranch(
+        IReadOnlyList<SqlToken> branch,
+        HashSet<string> cteNames,
+        bool inTriggerContext,
+        List<TableReference> tables,
+        HashSet<string> seen,
+        List<string> joins,
+        List<ExtractedJoinRelation> joinRelations,
+        Dictionary<string, List<string>> selectedColumnsByTable,
+        Dictionary<string, TableReference>? updateAliasMap)
+    {
+        var localAliases = new Dictionary<string, TableReference>(StringComparer.OrdinalIgnoreCase);
+        var derivedProjections = new Dictionary<string, Dictionary<string, SelectedColumnInfo>>(StringComparer.OrdinalIgnoreCase);
+        var handledParenIndices = new HashSet<int>();
+        TableReference? branchAnchor = null;
+
+        void RegisterBaseTable(TableReference tblRef)
+        {
+            AddUnique(tables, seen, tblRef);
+            if (!string.IsNullOrWhiteSpace(tblRef.Alias))
+            {
+                updateAliasMap?.TryAdd(tblRef.Alias, tblRef);
+                localAliases.TryAdd(tblRef.Alias, tblRef);
+            }
+            if (!string.IsNullOrWhiteSpace(tblRef.TableName))
+            {
+                localAliases.TryAdd(tblRef.TableName, tblRef);
+            }
+            branchAnchor ??= tblRef;
+        }
+
+        TableReference? ConsumeFromItem(ref int cur, out string? itemLabel)
+        {
+            itemLabel = null;
+            if (cur >= branch.Count) return null;
+
+            if (branch[cur].IsSymbol("("))
+            {
+                var openIdx = cur;
+                var closeIdx = FindMatchingParen(branch, openIdx);
+                if (closeIdx <= openIdx)
+                {
+                    cur++;
+                    return null;
+                }
+
+                handledParenIndices.Add(openIdx);
+                var subTokens = branch.Skip(openIdx + 1).Take(closeIdx - openIdx - 1).ToList();
+                cur = closeIdx + 1;
+
+                var derivedAlias = ReadOptionalAlias(branch, ref cur);
+                var subResult = AnalyzeQueryScope(
+                    subTokens, 0, cteNames, inTriggerContext,
+                    tables, seen, joins, joinRelations, selectedColumnsByTable, updateAliasMap: null);
+
+                if (!string.IsNullOrWhiteSpace(derivedAlias))
+                {
+                    if (subResult.PrimaryAnchor is { } anchor)
+                    {
+                        var aliasedAnchor = anchor with { Alias = derivedAlias };
+                        localAliases[derivedAlias] = aliasedAnchor;
+                        branchAnchor ??= subResult.PrimaryAnchor;
+                        itemLabel = aliasedAnchor.FullName;
+                    }
+                    if (subResult.FirstBranchProjections.Count > 0)
+                    {
+                        var projMap = new Dictionary<string, SelectedColumnInfo>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var col in subResult.FirstBranchProjections)
+                        {
+                            projMap.TryAdd(col.OutputName, col);
+                        }
+                        derivedProjections[derivedAlias] = projMap;
+                    }
+                }
+                else
+                {
+                    branchAnchor ??= subResult.PrimaryAnchor;
+                }
+
+                return subResult.PrimaryAnchor;
+            }
+
+            var parsed = ReadTableName(branch, cur, TableOperation.Read, cteNames, inTriggerContext);
+            if (parsed is null) return null;
+
+            var tblRef = parsed.Value.Ref;
+            RegisterBaseTable(tblRef);
+            cur = parsed.Value.NextIdx;
+            itemLabel = tblRef.FullName;
+            return tblRef;
+        }
+
+        TableReference? prevAnchorTable = null;
+        var depth = 0;
+
+        for (var i = 0; i < branch.Count; i++)
+        {
+            var tok = branch[i];
+            if (tok.IsSymbol("(")) { depth++; continue; }
+            if (tok.IsSymbol(")")) { depth = Math.Max(0, depth - 1); continue; }
+            if (depth != 0) continue;
+
+            if (tok.IsKeyword("FROM") || tok.IsKeyword("USING") || tok.IsKeyword("JOIN"))
+            {
+                var joinLabel = BuildJoinLabel(branch, i);
+                var cur = i + 1;
+                var consumed = ConsumeFromItem(ref cur, out _);
+                if (consumed is null && cur == i + 1)
+                {
+                    continue;
+                }
+
+                if (joinLabel is not null && consumed is { } joinedTbl)
+                {
+                    joins.Add($"{joinLabel} {joinedTbl.FullName}{(joinedTbl.Alias is not null ? " " + joinedTbl.Alias : "")}");
+                    var joinKind = joinLabel switch
+                    {
+                        "LEFT JOIN" => JoinEdgeKind.Left,
+                        "RIGHT JOIN" => JoinEdgeKind.Right,
+                        "FULL JOIN" => JoinEdgeKind.Full,
+                        "CROSS JOIN" => JoinEdgeKind.Cross,
+                        _ => JoinEdgeKind.Inner
+                    };
+
+                    if (cur < branch.Count && branch[cur].IsKeyword("ON"))
+                    {
+                        ExtractExplicitOnJoin(branch, cur, tok.Line, joinedTbl, joinKind, localAliases, joinRelations);
+                    }
+                    else if (cur + 2 < branch.Count && branch[cur].IsKeyword("USING") && branch[cur + 1].IsSymbol("(") &&
+                             prevAnchorTable is not null &&
+                             !string.Equals(prevAnchorTable.FullName, joinedTbl.FullName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var uCols = new List<JoinColumnPair>();
+                        var uIdx = cur + 2;
+                        while (uIdx < branch.Count && !branch[uIdx].IsSymbol(")"))
+                        {
+                            if (branch[uIdx].IsIdentOrWord)
+                            {
+                                uCols.Add(new JoinColumnPair(branch[uIdx].Value, branch[uIdx].Value, branch[uIdx].Line));
+                            }
+                            uIdx++;
+                        }
+                        joinRelations.Add(new ExtractedJoinRelation(prevAnchorTable, joinedTbl, joinKind, false, uCols, tok.Line));
+                    }
+                    else if (prevAnchorTable is not null &&
+                             !string.Equals(prevAnchorTable.FullName, joinedTbl.FullName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        joinRelations.Add(new ExtractedJoinRelation(prevAnchorTable, joinedTbl, joinKind, false, Array.Empty<JoinColumnPair>(), tok.Line));
+                    }
+                }
+                else if (consumed is not null)
+                {
+                    prevAnchorTable ??= consumed;
+                }
+
+                if (tok.IsKeyword("FROM"))
+                {
+                    while (cur < branch.Count && branch[cur].IsSymbol(","))
+                    {
+                        cur++;
+                        var beforeCur = cur;
+                        ConsumeFromItem(ref cur, out _);
+                        if (cur == beforeCur) break;
+                    }
+                }
+
+                i = cur - 1;
+            }
+        }
+
+        // Depth-0 WHERE implicit & Oracle (+) joins using strictly localAliases
+        if (localAliases.Count >= 2)
+        {
+            CollectImplicitWhereJoins(branch, localAliases, joins, joinRelations);
+        }
+
+        // Recursively analyze nested subqueries in SELECT / WHERE / HAVING (e.g. EXISTS / NOT EXISTS / IN)
+        for (var i = 0; i < branch.Count; i++)
+        {
+            if (!branch[i].IsSymbol("(") || handledParenIndices.Contains(i))
+            {
+                continue;
+            }
+
+            var closeIdx = FindMatchingParen(branch, i);
+            if (closeIdx <= i) continue;
+
+            if (StartsWithSubquery(branch, i + 1, closeIdx))
+            {
+                var subTokens = branch.Skip(i + 1).Take(closeIdx - i - 1).ToList();
+                AnalyzeQueryScope(
+                    subTokens, 0, cteNames, inTriggerContext,
+                    tables, seen, joins, joinRelations, selectedColumnsByTable, updateAliasMap: null);
+                i = closeIdx;
+            }
+        }
+
+        // Extract SELECT projection list for this branch and record per-table selected columns
+        var projections = ExtractBranchSelectProjections(branch, localAliases, derivedProjections, selectedColumnsByTable);
+        return new ScopeAnalysisResult(branchAnchor, projections);
+    }
+
+    private static List<SelectedColumnInfo> ExtractBranchSelectProjections(
+        IReadOnlyList<SqlToken> branch,
+        Dictionary<string, TableReference> localAliases,
+        Dictionary<string, Dictionary<string, SelectedColumnInfo>> derivedProjections,
+        Dictionary<string, List<string>> selectedColumnsByTable)
+    {
+        var result = new List<SelectedColumnInfo>();
+        var selectIdx = -1;
+        var depth = 0;
+
+        for (var i = 0; i < branch.Count; i++)
+        {
+            if (branch[i].IsSymbol("(")) depth++;
+            else if (branch[i].IsSymbol(")")) depth = Math.Max(0, depth - 1);
+            else if (depth == 0 && branch[i].IsKeyword("SELECT"))
+            {
+                selectIdx = i;
+                break;
+            }
+        }
+
+        if (selectIdx < 0)
+        {
+            return result;
+        }
+
+        var cursor = selectIdx + 1;
+        while (cursor < branch.Count &&
+               (branch[cursor].IsKeyword("DISTINCT") || branch[cursor].IsKeyword("ALL") || branch[cursor].IsKeyword("UNIQUE")))
+        {
+            cursor++;
+        }
+
+        var listEnd = cursor;
+        depth = 0;
+        while (listEnd < branch.Count)
+        {
+            var t = branch[listEnd];
+            if (t.IsSymbol("(")) { depth++; listEnd++; continue; }
+            if (t.IsSymbol(")")) { depth = Math.Max(0, depth - 1); listEnd++; continue; }
+            if (depth == 0 && (t.IsKeyword("FROM") || t.IsKeyword("INTO") || t.IsKeyword("BULK")))
+            {
+                break;
+            }
+            listEnd++;
+        }
+
+        if (listEnd <= cursor)
+        {
+            return result;
+        }
+
+        // Split projection tokens by depth-0 commas
+        var items = new List<List<SqlToken>>();
+        var current = new List<SqlToken>();
+        depth = 0;
+        for (var i = cursor; i < listEnd; i++)
+        {
+            var t = branch[i];
+            if (t.IsSymbol("(")) depth++;
+            else if (t.IsSymbol(")")) depth = Math.Max(0, depth - 1);
+
+            if (depth == 0 && t.IsSymbol(","))
+            {
+                if (current.Count > 0)
+                {
+                    items.Add(current);
+                    current = [];
+                }
+                continue;
+            }
+            current.Add(t);
+        }
+        if (current.Count > 0)
+        {
+            items.Add(current);
+        }
+
+        foreach (var item in items)
+        {
+            if (item.Count == 0) continue;
+
+            var line = item[0].Line;
+            var fullExpr = FormatSqlTokens(item, 90);
+
+            // Parse output name and expression slice
+            string outputName;
+            List<SqlToken> exprTokens;
+            var asIdx = FindTopLevelAs(item);
+            if (asIdx >= 0 && asIdx + 1 < item.Count && item[asIdx + 1].IsIdentOrWord)
+            {
+                outputName = item[asIdx + 1].Value;
+                exprTokens = item.Take(asIdx).ToList();
+            }
+            else if (item.Count >= 3 && item[^2].IsSymbol(".") && (item[^1].IsIdentOrWord || item[^1].IsSymbol("*")))
+            {
+                outputName = item[^1].Value;
+                exprTokens = item;
+            }
+            else if (item.Count == 1)
+            {
+                outputName = item[0].Value;
+                exprTokens = item;
+            }
+            else if (HasTrailingBareAlias(item))
+            {
+                outputName = item[^1].Value;
+                exprTokens = item.Take(item.Count - 1).ToList();
+            }
+            else
+            {
+                outputName = fullExpr;
+                exprTokens = item;
+            }
+
+            string? primarySourceTable = null;
+            string? primarySourceColumn = null;
+
+            void RecordSource(string? srcTable, string? srcCol)
+            {
+                if (string.IsNullOrWhiteSpace(srcTable) || string.IsNullOrWhiteSpace(srcCol) || srcCol == "*")
+                {
+                    return;
+                }
+                primarySourceTable ??= srcTable;
+                primarySourceColumn ??= srcCol;
+
+                if (!selectedColumnsByTable.TryGetValue(srcTable, out var colList))
+                {
+                    colList = [];
+                    selectedColumnsByTable[srcTable] = colList;
+                }
+                if (!colList.Contains(srcCol, StringComparer.OrdinalIgnoreCase))
+                {
+                    colList.Add(srcCol);
+                }
+            }
+
+            // Scan alias.col references inside exprTokens
+            for (var k = 0; k + 2 < exprTokens.Count; k++)
+            {
+                if (!exprTokens[k].IsIdentOrWord || !exprTokens[k + 1].IsSymbol(".") ||
+                    !(exprTokens[k + 2].IsIdentOrWord || exprTokens[k + 2].IsSymbol("*")))
+                {
+                    continue;
+                }
+                if (k > 0 && exprTokens[k - 1].IsSymbol("."))
+                {
+                    continue;
+                }
+
+                var alias = exprTokens[k].Value;
+                var col = exprTokens[k + 2].Value;
+
+                if (derivedProjections.TryGetValue(alias, out var dMap) && dMap.TryGetValue(col, out var innerProj))
+                {
+                    RecordSource(innerProj.SourceTable, innerProj.SourceColumn);
+                }
+                else if (localAliases.TryGetValue(alias, out var tblRef))
+                {
+                    RecordSource(tblRef.TableName, col);
+                }
+            }
+
+            // If unqualified column (e.g. "GEO" in outer SELECT ... FROM (...) a), resolve via derivedProjections
+            if (primarySourceTable is null && exprTokens.Count == 1 && exprTokens[0].IsIdentOrWord)
+            {
+                var bareName = exprTokens[0].Value;
+                foreach (var dMap in derivedProjections.Values)
+                {
+                    if (dMap.TryGetValue(bareName, out var innerProj))
+                    {
+                        RecordSource(innerProj.SourceTable, innerProj.SourceColumn);
+                        break;
+                    }
+                }
+            }
+
+            result.Add(new SelectedColumnInfo(
+                outputName,
+                fullExpr,
+                primarySourceTable,
+                primarySourceColumn,
+                line));
+        }
+
+        return result;
+    }
+
+    private static int FindTopLevelAs(IReadOnlyList<SqlToken> tokens)
+    {
+        var depth = 0;
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            if (tokens[i].IsSymbol("(")) depth++;
+            else if (tokens[i].IsSymbol(")")) depth = Math.Max(0, depth - 1);
+            else if (depth == 0 && tokens[i].IsKeyword("AS")) return i;
+        }
+        return -1;
+    }
+
+    private static bool HasTrailingBareAlias(IReadOnlyList<SqlToken> item)
+    {
+        if (item.Count < 2) return false;
+        var last = item[^1];
+        if (!last.IsIdentOrWord || NonAliasKeywords.Contains(last.Value)) return false;
+        var prev = item[^2];
+        if (prev.IsSymbol(".") || prev.IsSymbol("(") || prev.IsSymbol(",") ||
+            prev.IsSymbol("+") || prev.IsSymbol("-") || prev.IsSymbol("*") ||
+            prev.IsSymbol("/") || prev.IsSymbol("||"))
+        {
+            return false;
+        }
+        if (prev.Kind == SqlTokenKind.Word && NonAliasKeywords.Contains(prev.Value) && !prev.IsKeyword("END") && !prev.IsKeyword("NULL"))
+        {
+            return false;
+        }
+        return true;
+    }
+
+    private static string FormatSqlTokens(IReadOnlyList<SqlToken> tokens, int maxLen)
+    {
+        var sb = new StringBuilder();
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            var t = tokens[i].Text;
+            if (i > 0)
+            {
+                var prev = tokens[i - 1].Text;
+                if (t != "." && prev != "." && t != "," && t != ")" && prev != "(" && t != "(")
+                {
+                    sb.Append(' ');
+                }
+            }
+            sb.Append(t);
+            if (sb.Length >= maxLen) break;
+        }
+        var res = sb.ToString();
+        return res.Length > maxLen ? string.Concat(res.AsSpan(0, maxLen - 1), "…") : res;
+    }
+
+    private static void ExtractExplicitOnJoin(
+        IReadOnlyList<SqlToken> branch,
+        int onIdx,
+        int line,
+        TableReference joinedTbl,
+        JoinEdgeKind joinKind,
+        Dictionary<string, TableReference> localAliases,
+        List<ExtractedJoinRelation> joinRelations)
+    {
+        var onEnd = onIdx + 1;
+        var d = 0;
+        while (onEnd < branch.Count)
+        {
+            var t = branch[onEnd];
+            if (t.Kind is SqlTokenKind.Semicolon or SqlTokenKind.Eof) break;
+            if (t.IsSymbol("(")) { d++; onEnd++; continue; }
+            if (t.IsSymbol(")")) { d = Math.Max(0, d - 1); onEnd++; continue; }
+            if (d == 0 && (t.IsKeyword("JOIN") || t.IsKeyword("INNER") || t.IsKeyword("LEFT") ||
+                           t.IsKeyword("RIGHT") || t.IsKeyword("FULL") || t.IsKeyword("CROSS") ||
+                           t.IsKeyword("WHERE") || t.IsKeyword("GROUP") || t.IsKeyword("ORDER") ||
+                           t.IsKeyword("HAVING") || t.IsKeyword("UNION") || t.IsKeyword("INTERSECT") ||
+                           t.IsKeyword("EXCEPT") || t.IsKeyword("SET") || t.IsKeyword("WHEN")))
+            {
+                break;
+            }
+            onEnd++;
+        }
+
+        var byAnchor = new Dictionary<string, (TableReference Anchor, List<JoinColumnPair> Pairs)>(StringComparer.OrdinalIgnoreCase);
+        for (var k = onIdx + 1; k + 6 < onEnd; k++)
+        {
+            if (!branch[k].IsIdentOrWord || !branch[k + 1].IsSymbol(".") || !branch[k + 2].IsIdentOrWord) continue;
+            if (!branch[k + 3].IsSymbol("=")) continue;
+            if (!branch[k + 4].IsIdentOrWord || !branch[k + 5].IsSymbol(".") || !branch[k + 6].IsIdentOrWord) continue;
+
+            var lAlias = branch[k].Value;
+            var lCol = branch[k + 2].Value;
+            var rAlias = branch[k + 4].Value;
+            var rCol = branch[k + 6].Value;
+            if (!localAliases.TryGetValue(lAlias, out var lTbl) || !localAliases.TryGetValue(rAlias, out var rTbl)) continue;
+
+            TableReference? anchor = null;
+            var aCol = string.Empty;
+            var jCol = string.Empty;
+            if (string.Equals(rTbl.FullName, joinedTbl.FullName, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(lTbl.FullName, joinedTbl.FullName, StringComparison.OrdinalIgnoreCase))
+            {
+                anchor = lTbl; aCol = lCol; jCol = rCol;
+            }
+            else if (string.Equals(lTbl.FullName, joinedTbl.FullName, StringComparison.OrdinalIgnoreCase) &&
+                     !string.Equals(rTbl.FullName, joinedTbl.FullName, StringComparison.OrdinalIgnoreCase))
+            {
+                anchor = rTbl; aCol = rCol; jCol = lCol;
+            }
+            if (anchor is null) continue;
+
+            if (!byAnchor.TryGetValue(anchor.FullName, out var grp))
+            {
+                grp = (anchor, []);
+                byAnchor[anchor.FullName] = grp;
+            }
+            grp.Pairs.Add(new JoinColumnPair(aCol, jCol, branch[k].Line));
+        }
+
+        foreach (var grp in byAnchor.Values)
+        {
+            joinRelations.Add(new ExtractedJoinRelation(
+                grp.Anchor,
+                joinedTbl,
+                joinKind,
+                false,
+                grp.Pairs,
+                line));
+        }
+    }
+
+    private static string? ReadOptionalAlias(IReadOnlyList<SqlToken> tokens, ref int idx)
+    {
+        if (idx < tokens.Count && tokens[idx].IsKeyword("AS") && idx + 1 < tokens.Count && tokens[idx + 1].IsIdentOrWord)
+        {
+            var alias = tokens[idx + 1].Value;
+            idx += 2;
+            return alias;
+        }
+        if (idx < tokens.Count && tokens[idx].IsIdentOrWord && !StopKeywords.Contains(tokens[idx].Value))
+        {
+            var alias = tokens[idx].Value;
+            idx += 1;
+            return alias;
+        }
+        return null;
+    }
+
+    private static int FindMatchingParen(IReadOnlyList<SqlToken> tokens, int openIdx)
+    {
+        var depth = 0;
+        for (var i = openIdx; i < tokens.Count; i++)
+        {
+            if (tokens[i].IsSymbol("(")) depth++;
+            else if (tokens[i].IsSymbol(")"))
+            {
+                depth--;
+                if (depth == 0) return i;
+            }
+        }
+        return -1;
+    }
+
+    private static bool StartsWithSubquery(IReadOnlyList<SqlToken> tokens, int start, int endExclusive)
+    {
+        var i = start;
+        while (i < endExclusive && tokens[i].IsSymbol("(")) i++;
+        return i < endExclusive && (tokens[i].IsKeyword("SELECT") || tokens[i].IsKeyword("WITH"));
+    }
+
+    private static List<SqlToken> UnwrapOuterParens(List<SqlToken> tokens)
+    {
+        var current = tokens;
+        while (current.Count >= 2 && current[0].IsSymbol("(") && current[^1].IsSymbol(")"))
+        {
+            var closeIdx = FindMatchingParen(current, 0);
+            if (closeIdx != current.Count - 1) break;
+            current = current.Skip(1).Take(current.Count - 2).ToList();
+        }
+        return current;
+    }
+
+    private static List<List<SqlToken>> SplitTopLevelSetBranches(IReadOnlyList<SqlToken> tokens)
+    {
+        var result = new List<List<SqlToken>>();
+        var current = new List<SqlToken>();
+        var depth = 0;
+
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            var t = tokens[i];
+            if (t.IsSymbol("(")) depth++;
+            else if (t.IsSymbol(")")) depth = Math.Max(0, depth - 1);
+
+            if (depth == 0 && (t.IsKeyword("UNION") || t.IsKeyword("INTERSECT") || t.IsKeyword("EXCEPT")))
+            {
+                if (current.Count > 0)
+                {
+                    result.Add(current);
+                    current = [];
+                }
+                if (t.IsKeyword("UNION") && i + 1 < tokens.Count && tokens[i + 1].IsKeyword("ALL"))
+                {
+                    i++;
+                }
+                continue;
+            }
+
+            current.Add(t);
+        }
+
+        if (current.Count > 0)
+        {
+            result.Add(current);
+        }
+
+        return result;
     }
 
     private static int FindPrimaryVerbIndex(IReadOnlyList<SqlToken> tokens)
@@ -218,198 +904,9 @@ internal static class ProceduralDmlExtractor
         return ctes;
     }
 
-    private static void CollectReadTablesFromClause(
-        IReadOnlyList<SqlToken> tokens,
-        int startIdx,
-        HashSet<string> cteNames,
-        bool inTriggerContext,
-        List<TableReference> tables,
-        HashSet<string> seen,
-        List<string> joins,
-        Dictionary<string, TableReference>? aliasMap,
-        Dictionary<string, TableReference> allAliases,
-        List<ExtractedJoinRelation> joinRelations)
-    {
-        static void RegisterTable(
-            TableReference tblRef,
-            List<TableReference> tables,
-            HashSet<string> seen,
-            Dictionary<string, TableReference>? aliasMap,
-            Dictionary<string, TableReference> allAliases)
-        {
-            AddUnique(tables, seen, tblRef);
-            if (!string.IsNullOrWhiteSpace(tblRef.Alias))
-            {
-                aliasMap?.TryAdd(tblRef.Alias, tblRef);
-                allAliases.TryAdd(tblRef.Alias, tblRef);
-            }
-            if (!string.IsNullOrWhiteSpace(tblRef.TableName))
-            {
-                allAliases.TryAdd(tblRef.TableName, tblRef);
-            }
-        }
-
-        TableReference? prevAnchorTable = null;
-
-        for (var i = startIdx; i < tokens.Count; i++)
-        {
-            var tok = tokens[i];
-            if (tok.IsKeyword("FROM") || tok.IsKeyword("USING") || tok.IsKeyword("JOIN"))
-            {
-                var joinLabel = BuildJoinLabel(tokens, i);
-                var next = i + 1;
-                if (next < tokens.Count && tokens[next].IsSymbol("("))
-                {
-                    continue; // Subquery
-                }
-
-                var parsed = ReadTableName(tokens, next, TableOperation.Read, cteNames, inTriggerContext);
-                if (parsed is not null)
-                {
-                    var tblRef = parsed.Value.Ref;
-                    RegisterTable(tblRef, tables, seen, aliasMap, allAliases);
-
-                    var cur = parsed.Value.NextIdx;
-
-                    if (joinLabel is not null)
-                    {
-                        joins.Add($"{joinLabel} {tblRef.FullName}{(tblRef.Alias is not null ? " " + tblRef.Alias : "")}");
-
-                        var joinKind = joinLabel switch
-                        {
-                            "LEFT JOIN" => JoinEdgeKind.Left,
-                            "RIGHT JOIN" => JoinEdgeKind.Right,
-                            "FULL JOIN" => JoinEdgeKind.Full,
-                            "CROSS JOIN" => JoinEdgeKind.Cross,
-                            _ => JoinEdgeKind.Inner
-                        };
-
-                        if (cur < tokens.Count && tokens[cur].IsKeyword("ON"))
-                        {
-                            var onEnd = cur + 1;
-                            var d = 0;
-                            while (onEnd < tokens.Count)
-                            {
-                                var t = tokens[onEnd];
-                                if (t.Kind is SqlTokenKind.Semicolon or SqlTokenKind.Eof) break;
-                                if (t.IsSymbol("(")) { d++; onEnd++; continue; }
-                                if (t.IsSymbol(")")) { d = Math.Max(0, d - 1); onEnd++; continue; }
-                                if (d == 0 && (t.IsKeyword("JOIN") || t.IsKeyword("INNER") || t.IsKeyword("LEFT") ||
-                                               t.IsKeyword("RIGHT") || t.IsKeyword("FULL") || t.IsKeyword("CROSS") ||
-                                               t.IsKeyword("WHERE") || t.IsKeyword("GROUP") || t.IsKeyword("ORDER") ||
-                                               t.IsKeyword("HAVING") || t.IsKeyword("UNION") || t.IsKeyword("INTERSECT") ||
-                                               t.IsKeyword("EXCEPT") || t.IsKeyword("SET") || t.IsKeyword("WHEN")))
-                                {
-                                    break;
-                                }
-                                onEnd++;
-                            }
-
-                            var byAnchor = new Dictionary<string, (TableReference Anchor, List<JoinColumnPair> Pairs)>(StringComparer.OrdinalIgnoreCase);
-                            for (var k = cur + 1; k + 6 < onEnd; k++)
-                            {
-                                if (!tokens[k].IsIdentOrWord || !tokens[k + 1].IsSymbol(".") || !tokens[k + 2].IsIdentOrWord) continue;
-                                if (!tokens[k + 3].IsSymbol("=")) continue;
-                                if (!tokens[k + 4].IsIdentOrWord || !tokens[k + 5].IsSymbol(".") || !tokens[k + 6].IsIdentOrWord) continue;
-
-                                var lAlias = tokens[k].Value;
-                                var lCol = tokens[k + 2].Value;
-                                var rAlias = tokens[k + 4].Value;
-                                var rCol = tokens[k + 6].Value;
-                                if (!allAliases.TryGetValue(lAlias, out var lTbl) || !allAliases.TryGetValue(rAlias, out var rTbl)) continue;
-
-                                TableReference? anchor = null;
-                                string aCol = string.Empty;
-                                string jCol = string.Empty;
-                                if (string.Equals(rTbl.FullName, tblRef.FullName, StringComparison.OrdinalIgnoreCase) &&
-                                    !string.Equals(lTbl.FullName, tblRef.FullName, StringComparison.OrdinalIgnoreCase))
-                                {
-                                    anchor = lTbl; aCol = lCol; jCol = rCol;
-                                }
-                                else if (string.Equals(lTbl.FullName, tblRef.FullName, StringComparison.OrdinalIgnoreCase) &&
-                                         !string.Equals(rTbl.FullName, tblRef.FullName, StringComparison.OrdinalIgnoreCase))
-                                {
-                                    anchor = rTbl; aCol = rCol; jCol = lCol;
-                                }
-                                if (anchor is null) continue;
-
-                                if (!byAnchor.TryGetValue(anchor.FullName, out var grp))
-                                {
-                                    grp = (anchor, []);
-                                    byAnchor[anchor.FullName] = grp;
-                                }
-                                grp.Pairs.Add(new JoinColumnPair(aCol, jCol, tokens[k].Line));
-                            }
-
-                            foreach (var grp in byAnchor.Values)
-                            {
-                                joinRelations.Add(new ExtractedJoinRelation(
-                                    grp.Anchor,
-                                    tblRef,
-                                    joinKind,
-                                    false,
-                                    grp.Pairs,
-                                    tok.Line));
-                            }
-                        }
-                        else if (cur + 2 < tokens.Count && tokens[cur].IsKeyword("USING") && tokens[cur + 1].IsSymbol("(") &&
-                                 prevAnchorTable is not null &&
-                                 !string.Equals(prevAnchorTable.FullName, tblRef.FullName, StringComparison.OrdinalIgnoreCase))
-                        {
-                            var uCols = new List<JoinColumnPair>();
-                            var uIdx = cur + 2;
-                            while (uIdx < tokens.Count && !tokens[uIdx].IsSymbol(")"))
-                            {
-                                if (tokens[uIdx].IsIdentOrWord)
-                                {
-                                    uCols.Add(new JoinColumnPair(tokens[uIdx].Value, tokens[uIdx].Value, tokens[uIdx].Line));
-                                }
-                                uIdx++;
-                            }
-                            joinRelations.Add(new ExtractedJoinRelation(prevAnchorTable, tblRef, joinKind, false, uCols, tok.Line));
-                        }
-                        else if (prevAnchorTable is not null &&
-                                 !string.Equals(prevAnchorTable.FullName, tblRef.FullName, StringComparison.OrdinalIgnoreCase))
-                        {
-                            joinRelations.Add(new ExtractedJoinRelation(prevAnchorTable, tblRef, joinKind, false, Array.Empty<JoinColumnPair>(), tok.Line));
-                        }
-                    }
-                    else
-                    {
-                        prevAnchorTable ??= tblRef;
-                    }
-
-                    if (tok.IsKeyword("FROM"))
-                    {
-                        // Support classic ANSI-89 comma-separated FROM tables: FROM T1 a, T2 b, schema.T3 c
-                        while (cur < tokens.Count && tokens[cur].IsSymbol(","))
-                        {
-                            cur++;
-                            if (cur < tokens.Count && tokens[cur].IsSymbol("("))
-                            {
-                                break;
-                            }
-
-                            var commaParsed = ReadTableName(tokens, cur, TableOperation.Read, cteNames, inTriggerContext);
-                            if (commaParsed is null)
-                            {
-                                break;
-                            }
-
-                            RegisterTable(commaParsed.Value.Ref, tables, seen, aliasMap, allAliases);
-                            cur = commaParsed.Value.NextIdx;
-                        }
-                    }
-
-                    i = cur - 1;
-                }
-            }
-        }
-    }
-
     private static void CollectImplicitWhereJoins(
         IReadOnlyList<SqlToken> tokens,
-        Dictionary<string, TableReference> allAliases,
+        Dictionary<string, TableReference> localAliases,
         List<string> joins,
         List<ExtractedJoinRelation> joinRelations)
     {
@@ -450,7 +947,18 @@ internal static class ProceduralDmlExtractor
         {
             var tk = tokens[i];
             if (tk.Kind is SqlTokenKind.Semicolon or SqlTokenKind.Eof) break;
-            if (tk.IsSymbol("(")) { d++; continue; }
+            if (tk.IsSymbol("("))
+            {
+                // Skip nested subqueries (handled in their own isolated scope)
+                var closeIdx = FindMatchingParen(tokens, i);
+                if (closeIdx > i && StartsWithSubquery(tokens, i + 1, closeIdx))
+                {
+                    i = closeIdx;
+                    continue;
+                }
+                d++;
+                continue;
+            }
             if (tk.IsSymbol(")")) { d = Math.Max(0, d - 1); continue; }
             if (d == 0 && (tk.IsKeyword("GROUP") || tk.IsKeyword("ORDER") || tk.IsKeyword("HAVING") ||
                            tk.IsKeyword("UNION") || tk.IsKeyword("INTERSECT") || tk.IsKeyword("EXCEPT") ||
@@ -459,7 +967,6 @@ internal static class ProceduralDmlExtractor
                 break;
             }
 
-            // Look for pattern: leftAlias . leftCol [(+)] = rightAlias . rightCol [(+)]
             if (i + 6 >= tokens.Count) continue;
             if (!tokens[i].IsIdentOrWord || !tokens[i + 1].IsSymbol(".") || !tokens[i + 2].IsIdentOrWord)
             {
@@ -487,8 +994,8 @@ internal static class ProceduralDmlExtractor
             var rightPlus = HasOracleOuterPlus(tokens, pos);
             if (rightPlus) pos += 3;
 
-            if (!allAliases.TryGetValue(leftAlias, out var leftTbl) ||
-                !allAliases.TryGetValue(rightAlias, out var rightTbl) ||
+            if (!localAliases.TryGetValue(leftAlias, out var leftTbl) ||
+                !localAliases.TryGetValue(rightAlias, out var rightTbl) ||
                 string.Equals(leftTbl.FullName, rightTbl.FullName, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
@@ -632,22 +1139,12 @@ internal static class ProceduralDmlExtractor
         }
 
         // Optional alias
-        string? alias = null;
-        if (idx < tokens.Count && tokens[idx].IsKeyword("AS") && idx + 1 < tokens.Count && tokens[idx + 1].IsIdentOrWord)
-        {
-            alias = tokens[idx + 1].Value;
-            idx += 2;
-        }
-        else if (idx < tokens.Count && tokens[idx].IsIdentOrWord && !StopKeywords.Contains(tokens[idx].Value))
-        {
-            alias = tokens[idx].Value;
-            idx += 1;
-        }
+        var alias = ReadOptionalAlias(tokens, ref idx);
 
         string? server = dbLink;
         string? database = null;
         string? schema = null;
-        string tableName = parts[^1];
+        var tableName = parts[^1];
 
         if (parts.Count == 2)
         {

@@ -50,9 +50,19 @@ export function generateMermaid(
       lines.push('    end');
     }
     for (const edge of doc.lineage.edges) {
-      lines.push(
-        `    ${sanitizeId(edge.sourceTableId)} -->|${edge.operation.toUpperCase()}| ${sanitizeId(edge.targetTableId)}`
-      );
+      const opUpper = edge.operation.toUpperCase();
+      if (edge.edgeKind === 'variableData' || edge.edgeKind === 'conditionGuard') {
+        const prefix = edge.edgeKind === 'variableData' ? 'VIA' : 'IF';
+        const vars = edge.viaVariables?.length ? edge.viaVariables.join(', ') : '';
+        const lbl = vars ? `${prefix} ${vars} -> ${opUpper}` : `${prefix} -> ${opUpper}`;
+        lines.push(
+          `    ${sanitizeId(edge.sourceTableId)} -.->|"${escapeMermaidText(lbl)}"| ${sanitizeId(edge.targetTableId)}`
+        );
+      } else {
+        lines.push(
+          `    ${sanitizeId(edge.sourceTableId)} -->|${opUpper}| ${sanitizeId(edge.targetTableId)}`
+        );
+      }
     }
     return lines.join('\n');
   }

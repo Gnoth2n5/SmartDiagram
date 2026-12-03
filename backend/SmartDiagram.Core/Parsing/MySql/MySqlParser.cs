@@ -34,7 +34,7 @@ public sealed class MySqlParser : ISqlParser
 
         while (pos < tokens.Count && tokens[pos].Kind != SqlTokenKind.Eof)
         {
-            if (tokens[pos].Kind == SqlTokenKind.Semicolon)
+            if (pendingAdHoc.Count == 0 && tokens[pos].Kind == SqlTokenKind.Semicolon)
             {
                 pos++;
                 continue;
@@ -96,17 +96,7 @@ public sealed class MySqlParser : ISqlParser
 
         if (kind == "View")
         {
-            if (i < tokens.Count && tokens[i].IsSymbol("("))
-            {
-                var pDepth = 1;
-                i++;
-                while (i < tokens.Count && pDepth > 0)
-                {
-                    if (tokens[i].IsSymbol("(")) pDepth++;
-                    else if (tokens[i].IsSymbol(")")) pDepth--;
-                    i++;
-                }
-            }
+            var viewColumns = ProceduralFlowParserBase.ReadViewColumnHeader(tokens, ref i);
             while (i < tokens.Count && !tokens[i].IsKeyword("AS") && tokens[i].Kind != SqlTokenKind.Eof) i++;
             if (i < tokens.Count && tokens[i].IsKeyword("AS")) i++;
 
@@ -121,7 +111,7 @@ public sealed class MySqlParser : ISqlParser
             if (i < tokens.Count && tokens[i].Kind == SqlTokenKind.Semicolon) i++;
             pos = i;
 
-            engine.BuildView(name, queryTokens, ProceduralFlowParserBase.SpanFromTokens(startTok, viewEndTok));
+            engine.BuildView(name, queryTokens, ProceduralFlowParserBase.SpanFromTokens(startTok, viewEndTok), viewColumns);
             return;
         }
         string? timing = null;
@@ -176,17 +166,43 @@ public sealed class MySqlParser : ISqlParser
         }
 
         var depth = 0;
+        var inLoopHeader = false;
         while (pos < tokens.Count && tokens[pos].Kind != SqlTokenKind.Eof)
         {
             var t = tokens[pos];
-            if (t.IsKeyword("BEGIN") && !(pos + 1 < tokens.Count && (tokens[pos + 1].IsKeyword("TRANSACTION") || tokens[pos + 1].IsKeyword("WORK"))))
+            if (t.IsKeyword("BEGIN") && !(pos + 1 < tokens.Count && (tokens[pos + 1].IsKeyword("TRANSACTION") || tokens[pos + 1].IsKeyword("TRAN") || tokens[pos + 1].IsKeyword("WORK"))))
             {
                 depth++;
+                inLoopHeader = false;
                 result.Add(t);
                 pos++;
                 continue;
             }
-            if ((t.IsKeyword("IF") || t.IsKeyword("WHILE") || t.IsKeyword("LOOP") || t.IsKeyword("CASE") || t.IsKeyword("REPEAT")) &&
+            if ((t.IsKeyword("FOR") || t.IsKeyword("WHILE")) &&
+                (pos == 0 || !tokens[pos - 1].IsKeyword("END")))
+            {
+                depth++;
+                inLoopHeader = true;
+                result.Add(t);
+                pos++;
+                continue;
+            }
+            if (t.IsKeyword("LOOP") &&
+                (pos == 0 || !tokens[pos - 1].IsKeyword("END")))
+            {
+                if (inLoopHeader)
+                {
+                    inLoopHeader = false;
+                }
+                else
+                {
+                    depth++;
+                }
+                result.Add(t);
+                pos++;
+                continue;
+            }
+            if ((t.IsKeyword("IF") || t.IsKeyword("CASE") || t.IsKeyword("REPEAT")) &&
                 (pos == 0 || !tokens[pos - 1].IsKeyword("END")))
             {
                 depth++;
@@ -196,6 +212,7 @@ public sealed class MySqlParser : ISqlParser
             }
             if (t.IsKeyword("END"))
             {
+                inLoopHeader = false;
                 depth--;
                 result.Add(t);
                 pos++;

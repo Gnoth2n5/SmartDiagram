@@ -22,8 +22,18 @@ public static class JoinGraphBuilder
         public bool IsView { get; set; } = isView;
         public List<string> Aliases { get; } = [];
         public List<string> JoinColumns { get; } = [];
+        public List<string> SelectedColumns { get; } = [];
         public HashSet<string> SeenAliases { get; } = new(StringComparer.OrdinalIgnoreCase);
         public HashSet<string> SeenColumns { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> SeenSelectedColumns { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public void AddSelectedColumn(string col)
+        {
+            if (!string.IsNullOrWhiteSpace(col) && SeenSelectedColumns.Add(col))
+            {
+                SelectedColumns.Add(col);
+            }
+        }
     }
 
     private sealed class MutableJoinEdge(string id, string sourceId, string targetId, JoinEdgeKind kind, bool isPlus)
@@ -42,6 +52,8 @@ public static class JoinGraphBuilder
     {
         var tables = new Dictionary<string, MutableJoinTable>(StringComparer.OrdinalIgnoreCase);
         var edges = new Dictionary<string, MutableJoinEdge>(StringComparer.OrdinalIgnoreCase);
+        var viewProjectionsByView = new Dictionary<string, ViewProjectionSummary>(StringComparer.OrdinalIgnoreCase);
+        var fallbackSelectProjections = new List<ViewProjectionSummary>();
         var tblSeq = 0;
         var edgeSeq = 0;
 
@@ -76,70 +88,152 @@ public static class JoinGraphBuilder
 
         foreach (var node in nodes)
         {
-            if (node.Kind == FlowNodeKind.CommentedBlock || node.Details?.JoinRelations is not { Count: > 0 } relations)
+            if (node.Kind == FlowNodeKind.CommentedBlock)
             {
                 continue;
             }
 
-            foreach (var rel in relations)
+            if (node.Details?.JoinRelations is { Count: > 0 } relations)
             {
-                if (rel.LeftTable.IsCte || rel.RightTable.IsCte ||
-                    string.IsNullOrWhiteSpace(rel.LeftTable.TableName) ||
-                    string.IsNullOrWhiteSpace(rel.RightTable.TableName))
+                foreach (var rel in relations)
                 {
-                    continue;
-                }
-
-                var src = GetOrAddTable(rel.LeftTable);
-                var dst = GetOrAddTable(rel.RightTable);
-                if (string.Equals(src.Id, dst.Id, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                foreach (var pair in rel.ColumnPairs)
-                {
-                    if (!string.IsNullOrWhiteSpace(pair.LeftColumn) && src.SeenColumns.Add(pair.LeftColumn))
+                    if (rel.LeftTable.IsCte || rel.RightTable.IsCte ||
+                        string.IsNullOrWhiteSpace(rel.LeftTable.TableName) ||
+                        string.IsNullOrWhiteSpace(rel.RightTable.TableName))
                     {
-                        src.JoinColumns.Add(pair.LeftColumn);
+                        continue;
                     }
-                    if (!string.IsNullOrWhiteSpace(pair.RightColumn) && dst.SeenColumns.Add(pair.RightColumn))
-                    {
-                        dst.JoinColumns.Add(pair.RightColumn);
-                    }
-                }
 
-                var edgeKey = $"{src.Id}->{dst.Id}";
-                if (!edges.TryGetValue(edgeKey, out var edge))
-                {
-                    edge = new MutableJoinEdge($"je_{++edgeSeq}", src.Id, dst.Id, rel.JoinKind, rel.IsOracleOuterPlus);
-                    edges[edgeKey] = edge;
-                }
-                else
-                {
-                    if (JoinPriority(rel.JoinKind) > JoinPriority(edge.JoinKind))
+                    var src = GetOrAddTable(rel.LeftTable);
+                    var dst = GetOrAddTable(rel.RightTable);
+                    if (string.Equals(src.Id, dst.Id, StringComparison.Ordinal))
                     {
-                        edge.JoinKind = rel.JoinKind;
+                        continue;
                     }
-                    if (rel.IsOracleOuterPlus)
-                    {
-                        edge.IsOracleOuterPlus = true;
-                    }
-                }
 
-                foreach (var pair in rel.ColumnPairs)
-                {
-                    var pk = $"{pair.LeftColumn}={pair.RightColumn}";
-                    if (edge.SeenPairs.Add(pk))
+                    foreach (var pair in rel.ColumnPairs)
                     {
-                        edge.ColumnPairs.Add(pair);
+                        if (!string.IsNullOrWhiteSpace(pair.LeftColumn) && src.SeenColumns.Add(pair.LeftColumn))
+                        {
+                            src.JoinColumns.Add(pair.LeftColumn);
+                        }
+                        if (!string.IsNullOrWhiteSpace(pair.RightColumn) && dst.SeenColumns.Add(pair.RightColumn))
+                        {
+                            dst.JoinColumns.Add(pair.RightColumn);
+                        }
                     }
-                    if (pair.Line > 0) edge.LineNumbers.Add(pair.Line);
-                }
 
-                if (rel.Line > 0) edge.LineNumbers.Add(rel.Line);
+                    var edgeKey = $"{src.Id}->{dst.Id}";
+                    if (!edges.TryGetValue(edgeKey, out var edge))
+                    {
+                        edge = new MutableJoinEdge($"je_{++edgeSeq}", src.Id, dst.Id, rel.JoinKind, rel.IsOracleOuterPlus);
+                        edges[edgeKey] = edge;
+                    }
+                    else
+                    {
+                        if (JoinPriority(rel.JoinKind) > JoinPriority(edge.JoinKind))
+                        {
+                            edge.JoinKind = rel.JoinKind;
+                        }
+                        if (rel.IsOracleOuterPlus)
+                        {
+                            edge.IsOracleOuterPlus = true;
+                        }
+                    }
+
+                    foreach (var pair in rel.ColumnPairs)
+                    {
+                        var pk = $"{pair.LeftColumn}={pair.RightColumn}";
+                        if (edge.SeenPairs.Add(pk))
+                        {
+                            edge.ColumnPairs.Add(pair);
+                        }
+                        if (pair.Line > 0) edge.LineNumbers.Add(pair.Line);
+                    }
+
+                    if (rel.Line > 0) edge.LineNumbers.Add(rel.Line);
+                }
+            }
+
+            // Collect View & SELECT output projections (skipping internal CTE nodes)
+            if (node.Kind == FlowNodeKind.Select &&
+                !node.Label.StartsWith("CTE ", StringComparison.OrdinalIgnoreCase) &&
+                node.Details?.SelectedColumns is { Count: > 0 } selCols)
+            {
+                if (node.TargetTable is { IsView: true } viewRef)
+                {
+                    if (!viewProjectionsByView.TryGetValue(viewRef.FullName, out var existing) ||
+                        selCols.Count > existing.Columns.Count)
+                    {
+                        viewProjectionsByView[viewRef.FullName] = new ViewProjectionSummary(
+                            viewRef.FullName,
+                            selCols,
+                            node.Span.StartLine);
+                    }
+                }
+                else if (node.Details?.JoinRelations is { Count: > 0 })
+                {
+                    fallbackSelectProjections.Add(new ViewProjectionSummary(
+                        "SELECT Query",
+                        selCols,
+                        node.Span.StartLine));
+                }
             }
         }
+
+        // Attach per-table selected columns onto matching JoinTableNodes
+        var tableByName = new Dictionary<string, List<MutableJoinTable>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var t in tables.Values)
+        {
+            if (!tableByName.TryGetValue(t.TableName, out var list))
+            {
+                list = [];
+                tableByName[t.TableName] = list;
+            }
+            list.Add(t);
+        }
+
+        foreach (var node in nodes)
+        {
+            if (node.Kind == FlowNodeKind.CommentedBlock) continue;
+
+            if (node.Details?.SelectedColumns is { Count: > 0 } selCols)
+            {
+                foreach (var sc in selCols)
+                {
+                    if (!string.IsNullOrWhiteSpace(sc.SourceTable) &&
+                        !string.IsNullOrWhiteSpace(sc.SourceColumn) &&
+                        tableByName.TryGetValue(sc.SourceTable, out var matched))
+                    {
+                        foreach (var jt in matched)
+                        {
+                            jt.AddSelectedColumn(sc.SourceColumn);
+                        }
+                    }
+                }
+            }
+
+            if (node.Details?.TableSelectedColumns is { Count: > 0 } byTbl)
+            {
+                foreach (var (tblName, cols) in byTbl)
+                {
+                    if (tableByName.TryGetValue(tblName, out var matched))
+                    {
+                        foreach (var jt in matched)
+                        {
+                            foreach (var col in cols)
+                            {
+                                jt.AddSelectedColumn(col);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        var projections = viewProjectionsByView.Count > 0
+            ? viewProjectionsByView.Values.ToList()
+            : fallbackSelectProjections;
 
         return new JoinGraph(
             Tables: tables.Values
@@ -152,7 +246,8 @@ public static class JoinGraphBuilder
                     t.Schema,
                     t.Aliases,
                     t.JoinColumns,
-                    t.IsView))
+                    t.IsView,
+                    t.SelectedColumns.Count > 0 ? t.SelectedColumns : null))
                 .ToList(),
             Edges: edges.Values
                 .Select(e => new JoinGraphEdge(
@@ -163,7 +258,8 @@ public static class JoinGraphBuilder
                     e.IsOracleOuterPlus,
                     e.ColumnPairs,
                     e.LineNumbers.ToList()))
-                .ToList()
+                .ToList(),
+            Projections: projections.Count > 0 ? projections : null
         );
     }
 

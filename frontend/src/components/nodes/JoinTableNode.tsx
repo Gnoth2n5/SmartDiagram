@@ -1,12 +1,16 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { KeyRound, Table2 } from 'lucide-react';
+import { Eye, KeyRound, Table2 } from 'lucide-react';
 import type { JoinNodeData } from '../../layout/joinsLayout';
 
 export function JoinTableNode({ data, selected }: NodeProps) {
   const payload = data as JoinNodeData;
   const { table, isFocused, isDimmed } = payload;
-  const visibleCols = table.joinColumns.slice(0, 6);
-  const extraCount = Math.max(0, table.joinColumns.length - visibleCols.length);
+  const visibleKeys = table.joinColumns.slice(0, 5);
+  const extraKeys = Math.max(0, table.joinColumns.length - visibleKeys.length);
+
+  const selectedCols = table.selectedColumns ?? [];
+  const visibleSelected = selectedCols.slice(0, 4);
+  const extraSelected = Math.max(0, selectedCols.length - visibleSelected.length);
 
   return (
     <div
@@ -47,10 +51,10 @@ export function JoinTableNode({ data, selected }: NodeProps) {
       </div>
 
       <div className="px-2.5 py-1.5 flex-1 flex flex-col justify-center gap-0.5">
-        {visibleCols.length === 0 ? (
+        {visibleKeys.length === 0 ? (
           <div className="text-[10px] text-slate-500 italic">No key columns</div>
         ) : (
-          visibleCols.map((col) => (
+          visibleKeys.map((col) => (
             <div key={col} className="flex items-center gap-1.5 text-[11px] font-mono text-slate-300 truncate">
               <KeyRound className="w-2.5 h-2.5 text-amber-400/80 shrink-0" />
               <span className="truncate" title={col}>
@@ -59,12 +63,30 @@ export function JoinTableNode({ data, selected }: NodeProps) {
             </div>
           ))
         )}
-        {extraCount > 0 && (
-          <div className="text-[9px] font-mono text-slate-400 pl-4">+{extraCount} more key(s)</div>
+        {extraKeys > 0 && (
+          <div className="text-[9px] font-mono text-slate-400 pl-4">+{extraKeys} more key(s)</div>
+        )}
+
+        {visibleSelected.length > 0 && (
+          <div className="mt-1 pt-1 border-t border-slate-800/90 space-y-0.5">
+            {visibleSelected.map((col) => (
+              <div key={col} className="flex items-center gap-1.5 text-[10px] font-mono text-cyan-300/90 truncate">
+                <Eye className="w-2.5 h-2.5 text-cyan-400/80 shrink-0" />
+                <span className="truncate" title={`Selected: ${col}`}>
+                  {col}
+                </span>
+              </div>
+            ))}
+            {extraSelected > 0 && (
+              <div className="text-[9px] font-mono text-cyan-400/70 pl-4">+{extraSelected} more selected</div>
+            )}
+          </div>
         )}
       </div>
 
       <Handle type="source" position={Position.Right} className="!w-2 !h-2 !bg-amber-400 !border-slate-900" />
+      <Handle id="bottom-src" type="source" position={Position.Bottom} className="!w-1.5 !h-1.5 !opacity-0 !pointer-events-none" />
+      <Handle id="bottom-tgt" type="target" position={Position.Bottom} className="!w-1.5 !h-1.5 !opacity-0 !pointer-events-none" />
     </div>
   );
 }

@@ -72,8 +72,14 @@ export async function layoutJoinGraph(
   const nodeDims = new Map<string, { width: number; height: number }>();
 
   const elkNodes: ElkNode[] = joinGraph.tables.map((tbl) => {
-    const visibleCols = Math.min(tbl.joinColumns.length, 6);
-    const height = Math.max(66, 46 + Math.max(1, visibleCols) * 19 + (tbl.joinColumns.length > 6 ? 16 : 0));
+    const visibleKeys = Math.min(tbl.joinColumns.length, 5);
+    const selCols = tbl.selectedColumns ?? [];
+    const visibleSel = Math.min(selCols.length, 4);
+    const selHeight = visibleSel > 0 ? 8 + visibleSel * 16 + (selCols.length > 4 ? 14 : 0) : 0;
+    const height = Math.max(
+      66,
+      46 + Math.max(1, visibleKeys) * 19 + (tbl.joinColumns.length > 5 ? 16 : 0) + selHeight
+    );
     const width = 250;
     nodeDims.set(tbl.id, { width, height });
     return { id: tbl.id, width, height };
@@ -104,10 +110,12 @@ export async function layoutJoinGraph(
   const laidOut = await elk.layout(rootGraph);
   const hasSelection = selectedTableId !== null || selectedEdgeId !== null;
 
+  const nodeXMap = new Map<string, number>();
   const rfNodes: Node<JoinNodeData>[] = (laidOut.children ?? [])
     .map((item): Node<JoinNodeData> | null => {
       const tbl = tableLookup.get(item.id);
       if (!tbl) return null;
+      nodeXMap.set(tbl.id, item.x ?? 0);
       const dims = nodeDims.get(item.id) ?? { width: 250, height: 84 };
       const isFocused = hasSelection && connectedIds.has(tbl.id);
       const isDimmed = hasSelection && !connectedIds.has(tbl.id);
@@ -135,6 +143,10 @@ export async function layoutJoinGraph(
     .filter((e) => validIds.has(e.sourceTableId) && validIds.has(e.targetTableId))
     .map((e) => {
       const st = joinEdgeStyle(e.joinKind, e.isOracleOuterPlus);
+      const isBackwardReverse =
+        joinGraph.edges.some(
+          (o) => o.sourceTableId === e.targetTableId && o.targetTableId === e.sourceTableId
+        ) && (nodeXMap.get(e.sourceTableId) ?? 0) > (nodeXMap.get(e.targetTableId) ?? 0);
       const isRelated =
         !hasSelection ||
         e.id === selectedEdgeId ||
@@ -144,6 +156,13 @@ export async function layoutJoinGraph(
         id: e.id,
         source: e.sourceTableId,
         target: e.targetTableId,
+        ...(isBackwardReverse
+          ? {
+              sourceHandle: 'bottom-src',
+              targetHandle: 'bottom-tgt',
+              pathOptions: { offset: 26, borderRadius: 12 },
+            }
+          : {}),
         type: 'smoothstep',
         animated: isRelated && hasSelection,
         label: formatEdgeLabel(e),
