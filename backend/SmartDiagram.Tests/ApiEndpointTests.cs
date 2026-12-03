@@ -48,4 +48,23 @@ public class ApiEndpointTests(WebApplicationFactory<Program> factory) : IClassFi
         var resp = await client.PostAsJsonAsync("/api/parse", new ParseRequest("SELECT 1", "cobol"));
         Assert.Equal(HttpStatusCode.BadRequest, resp.StatusCode);
     }
+
+    [Fact]
+    public async Task SampleWorkspaceAndWorkspaceParse_LinkExecAndTrigger()
+    {
+        var client = factory.CreateClient();
+        var sampleWs = await client.GetFromJsonAsync<SampleWorkspaceResponse>("/api/sample-workspace", JsonOpts);
+        Assert.NotNull(sampleWs);
+        Assert.Equal(3, sampleWs!.Files.Count);
+
+        var parseResp = await client.PostAsJsonAsync("/api/workspace/parse", new WorkspaceParseRequest(sampleWs.Files));
+        Assert.Equal(HttpStatusCode.OK, parseResp.StatusCode);
+
+        var wsResult = await parseResp.Content.ReadFromJsonAsync<WorkspaceParseResult>(JsonOpts);
+        Assert.NotNull(wsResult);
+        Assert.Equal(3, wsResult!.Files.Count);
+        Assert.Contains(wsResult.Links, l => l.Kind == CrossObjectLinkKind.ExecCall && l.TargetObjectName.Contains("P_EmpSyn_PlantControl_v25062501"));
+        Assert.Contains(wsResult.Links, l => l.Kind == CrossObjectLinkKind.TriggerFire && l.TargetObjectName.Contains("TR_co_employees_Audit"));
+        Assert.True(wsResult.GlobalLineage.Clusters.Count >= 5);
+    }
 }

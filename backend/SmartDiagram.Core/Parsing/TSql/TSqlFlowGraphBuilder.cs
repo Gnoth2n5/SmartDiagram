@@ -1,4 +1,5 @@
 using Microsoft.SqlServer.TransactSql.ScriptDom;
+using SmartDiagram.Core.Analysis;
 using SmartDiagram.Core.Models;
 using ModelTableReference = SmartDiagram.Core.Models.TableReference;
 
@@ -54,6 +55,7 @@ internal sealed class TSqlFlowGraphBuilder
         }
 
         var tableSummaries = BuildTableSummaries();
+        var lineage = DataLineageBuilder.Build(_nodes);
         var totalLines = string.IsNullOrEmpty(_sql) ? 0 : _sql.Count(c => c == '\n') + 1;
 
         return new FlowGraphDocument(
@@ -73,7 +75,8 @@ internal sealed class TSqlFlowGraphBuilder
                 GroupCount: _groups.Count,
                 TableCount: tableSummaries.Count,
                 CommentedBlockCount: _commentMapper.CommentedBlocks.Count
-            )
+            ),
+            Lineage: lineage
         );
     }
 
