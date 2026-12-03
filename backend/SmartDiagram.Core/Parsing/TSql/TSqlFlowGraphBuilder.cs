@@ -111,6 +111,11 @@ internal sealed class TSqlFlowGraphBuilder
                 FlushAdHoc(pendingAdHoc);
                 BuildFunction(funcBody);
             }
+            else if (stmt is ViewStatementBody viewBody)
+            {
+                FlushAdHoc(pendingAdHoc);
+                BuildView(viewBody);
+            }
             else
             {
                 pendingAdHoc.Add(stmt);
@@ -259,6 +264,235 @@ internal sealed class TSqlFlowGraphBuilder
         }
 
         AddEndNodeWithId(endId, "End Function", null, new SourceSpan(span.EndLine, 1, span.EndLine, 1, span.StartOffset + span.Length, 0));
+    }
+
+    private void BuildView(ViewStatementBody view)
+    {
+        var schemaObj = view.SchemaObjectName;
+        var viewFullName = schemaObj is not null
+            ? TSqlFragmentHelpers.FormatSchemaObjectName(schemaObj)
+            : "View";
+        var viewTableName = schemaObj?.BaseIdentifier?.Value ?? viewFullName;
+        var span = TSqlFragmentHelpers.GetSpan(view, _sql);
+
+        var objId = NextObjectId();
+        _objects.Add(new SqlObjectSummary(objId, "View", viewFullName, null, null, span));
+
+        var viewTargetRef = new ModelTableReference(
+            Server: schemaObj?.ServerIdentifier?.Value,
+            Database: schemaObj?.DatabaseIdentifier?.Value,
+            Schema: schemaObj?.SchemaIdentifier?.Value,
+            TableName: viewTableName,
+            FullName: viewFullName,
+            Alias: null,
+            Operation: TableOperation.Read,
+            IsTempTable: false,
+            IsCte: false,
+            IsVirtualTriggerTable: false,
+            IsFilterOnly: false,
+            IsView: true);
+
+        var startId = AddTerminalNode(FlowNodeKind.Start, $"VIEW {viewFullName}", "SQL View", null, span);
+        var endId = NextNodeId();
+
+        var cteNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ctes = view.SelectStatement?.WithCtesAndXmlNamespaces?.CommonTableExpressions;
+        if (ctes is not null)
+        {
+            foreach (var cte in ctes)
+            {
+                if (!string.IsNullOrWhiteSpace(cte.ExpressionName?.Value))
+                {
+                    cteNames.Add(cte.ExpressionName.Value);
+                }
+            }
+        }
+
+        var cteNodeIdByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var unconsumedCteIds = new HashSet<string>(StringComparer.Ordinal);
+        var allCteNodeIds = new List<string>();
+
+        if (ctes is not null)
+        {
+            foreach (var cte in ctes)
+            {
+                var cteName = cte.ExpressionName?.Value ?? "CTE";
+                var cteSpan = TSqlFragmentHelpers.GetSpan(cte, _sql);
+                var ext = cte.QueryExpression is not null
+                    ? _tableExtractor.Extract(cte.QueryExpression, _sql, inTriggerContext: false, externalCteNames: cteNames)
+                    : new TSqlTableExtractor.ExtractionResult(null, Array.Empty<ModelTableReference>(), Array.Empty<string>(), null);
+
+                var tables = new List<ModelTableReference> { viewTargetRef };
+                tables.AddRange(ext.Tables);
+
+                var readTargets = ext.Tables
+                    .Where(t => !t.IsCte && !string.Equals(t.FullName, viewFullName, StringComparison.OrdinalIgnoreCase))
+                    .Select(t => t.TableName)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Take(3)
+                    .ToList();
+
+                var cteNodeId = NextNodeId();
+                _nodes.Add(new FlowNode(
+                    Id: cteNodeId,
+                    Kind: FlowNodeKind.Select,
+                    Label: $"CTE {cteName}",
+                    Subtitle: readTargets.Count > 0 ? $"← {string.Join(", ", readTargets)}" : "Common Table Expression",
+                    ParentGroupId: null,
+                    TargetTable: viewTargetRef,
+                    Tables: tables,
+                    SqlSnippet: TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(cte, _sql), 220),
+                    LeadingComment: _commentMapper.ClaimLeadingComment(cteSpan.StartLine),
+                    Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null),
+                    Span: cteSpan,
+                    IsNoise: false));
+
+                var parentCtes = ext.Tables
+                    .Where(t => t.IsCte && cteNodeIdByName.ContainsKey(t.TableName))
+                    .Select(t => cteNodeIdByName[t.TableName])
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+
+                if (parentCtes.Count > 0)
+                {
+                    foreach (var pId in parentCtes)
+                    {
+                        AddEdge(pId, cteNodeId, FlowEdgeKind.Sequential, null);
+                        unconsumedCteIds.Remove(pId);
+                    }
+                }
+                else
+                {
+                    AddEdge(startId, cteNodeId, FlowEdgeKind.Sequential, null);
+                }
+
+                cteNodeIdByName[cteName] = cteNodeId;
+                unconsumedCteIds.Add(cteNodeId);
+                allCteNodeIds.Add(cteNodeId);
+            }
+        }
+
+        var branches = new List<(QuerySpecification Spec, string? SetOpLabel)>();
+        FlattenViewQueryBranches(view.SelectStatement?.QueryExpression, null, branches);
+
+        if (branches.Count == 0)
+        {
+            if (allCteNodeIds.Count > 0)
+            {
+                foreach (var leafCte in allCteNodeIds.Where(unconsumedCteIds.Contains))
+                {
+                    AddEdge(leafCte, endId, FlowEdgeKind.Sequential, null);
+                }
+            }
+            else
+            {
+                AddEdge(startId, endId, FlowEdgeKind.Sequential, null);
+            }
+        }
+        else
+        {
+            var isMultiBranch = branches.Count > 1;
+            for (var idx = 0; idx < branches.Count; idx++)
+            {
+                var (spec, setOpLabel) = branches[idx];
+                var branchSpan = TSqlFragmentHelpers.GetSpan(spec, _sql);
+                var ext = _tableExtractor.Extract(spec, _sql, inTriggerContext: false, externalCteNames: cteNames);
+
+                var tables = new List<ModelTableReference> { viewTargetRef };
+                tables.AddRange(ext.Tables);
+
+                var srcPreview = ext.Tables
+                    .Where(t => !string.Equals(t.FullName, viewFullName, StringComparison.OrdinalIgnoreCase))
+                    .Select(t => t.TableName)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Take(3)
+                    .ToList();
+
+                var branchLabel = isMultiBranch
+                    ? $"Branch {idx + 1} → {viewTableName}"
+                    : $"SELECT → {viewTableName}";
+
+                var subtitleParts = new List<string>();
+                if (!string.IsNullOrWhiteSpace(setOpLabel)) subtitleParts.Add(setOpLabel);
+                if (srcPreview.Count > 0) subtitleParts.Add($"← {string.Join(", ", srcPreview)}");
+                var subtitle = subtitleParts.Count > 0 ? string.Join(" · ", subtitleParts) : "View Query";
+
+                var branchNodeId = NextNodeId();
+                _nodes.Add(new FlowNode(
+                    Id: branchNodeId,
+                    Kind: FlowNodeKind.Select,
+                    Label: branchLabel,
+                    Subtitle: subtitle,
+                    ParentGroupId: null,
+                    TargetTable: viewTargetRef,
+                    Tables: tables,
+                    SqlSnippet: TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(spec, _sql), 220),
+                    LeadingComment: _commentMapper.ClaimLeadingComment(branchSpan.StartLine),
+                    Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null),
+                    Span: branchSpan,
+                    IsNoise: false));
+
+                var parentCtes = ext.Tables
+                    .Where(t => t.IsCte && cteNodeIdByName.ContainsKey(t.TableName))
+                    .Select(t => cteNodeIdByName[t.TableName])
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+
+                if (parentCtes.Count > 0)
+                {
+                    foreach (var pId in parentCtes)
+                    {
+                        AddEdge(pId, branchNodeId, FlowEdgeKind.Sequential, null);
+                        unconsumedCteIds.Remove(pId);
+                    }
+                }
+                else if (branches.Count == 1 && allCteNodeIds.Count > 0)
+                {
+                    foreach (var leafCte in allCteNodeIds.Where(unconsumedCteIds.Contains).ToList())
+                    {
+                        AddEdge(leafCte, branchNodeId, FlowEdgeKind.Sequential, null);
+                        unconsumedCteIds.Remove(leafCte);
+                    }
+                }
+                else
+                {
+                    AddEdge(startId, branchNodeId, FlowEdgeKind.Sequential, null);
+                }
+
+                AddEdge(branchNodeId, endId, FlowEdgeKind.Sequential, isMultiBranch ? setOpLabel : null);
+            }
+        }
+
+        AddEndNodeWithId(endId, "End View", null, new SourceSpan(span.EndLine, 1, span.EndLine, 1, span.StartOffset + span.Length, 0));
+    }
+
+    private static void FlattenViewQueryBranches(
+        QueryExpression? expr,
+        string? inheritedOp,
+        List<(QuerySpecification Spec, string? SetOpLabel)> output)
+    {
+        switch (expr)
+        {
+            case QuerySpecification qs:
+                output.Add((qs, inheritedOp));
+                break;
+
+            case BinaryQueryExpression bq:
+                var opLabel = bq.BinaryQueryExpressionType switch
+                {
+                    BinaryQueryExpressionType.Union => bq.All ? "UNION ALL" : "UNION",
+                    BinaryQueryExpressionType.Except => "EXCEPT",
+                    BinaryQueryExpressionType.Intersect => "INTERSECT",
+                    _ => "UNION"
+                };
+                FlattenViewQueryBranches(bq.FirstQueryExpression, inheritedOp, output);
+                FlattenViewQueryBranches(bq.SecondQueryExpression, opLabel, output);
+                break;
+
+            case QueryParenthesisExpression qp:
+                FlattenViewQueryBranches(qp.QueryExpression, inheritedOp, output);
+                break;
+        }
     }
 
     private BuildResult BuildStatementList(

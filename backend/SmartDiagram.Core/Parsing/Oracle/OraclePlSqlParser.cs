@@ -81,6 +81,11 @@ public sealed class OraclePlSqlParser : ISqlParser
         if (tokens[i].IsKeyword("FUNCTION")) return "Function";
         if (tokens[i].IsKeyword("TRIGGER")) return "Trigger";
         if (tokens[i].IsKeyword("PACKAGE") && i + 1 < tokens.Count && tokens[i + 1].IsKeyword("BODY")) return "PackageBody";
+        for (var j = i; j < Math.Min(tokens.Count, i + 5); j++)
+        {
+            if (tokens[j].IsKeyword("VIEW")) return "View";
+            if (tokens[j].IsKeyword("TABLE") || tokens[j].IsKeyword("INDEX")) return null;
+        }
         return null;
     }
 
@@ -127,6 +132,40 @@ public sealed class OraclePlSqlParser : ISqlParser
             i++;
             if (i + 2 < tokens.Count && tokens[i].IsKeyword("OR") && tokens[i + 1].IsKeyword("REPLACE")) i += 2;
         }
+        if (kind == "View")
+        {
+            while (i < tokens.Count && !tokens[i].IsKeyword("VIEW")) i++;
+            if (i < tokens.Count) i++; // VIEW
+            var viewName = PostgreSql.PostgreSqlParser.ReadQualifiedName(tokens, ref i);
+            if (i < tokens.Count && tokens[i].IsSymbol("("))
+            {
+                var pDepth = 1;
+                i++;
+                while (i < tokens.Count && pDepth > 0)
+                {
+                    if (tokens[i].IsSymbol("(")) pDepth++;
+                    else if (tokens[i].IsSymbol(")")) pDepth--;
+                    i++;
+                }
+            }
+            while (i < tokens.Count && !tokens[i].IsKeyword("AS") && tokens[i].Kind != SqlTokenKind.Eof) i++;
+            if (i < tokens.Count && tokens[i].IsKeyword("AS")) i++;
+
+            var queryTokens = new List<SqlToken>();
+            while (i < tokens.Count && tokens[i].Kind != SqlTokenKind.Semicolon && !tokens[i].IsSymbol("/") && tokens[i].Kind != SqlTokenKind.Eof)
+            {
+                queryTokens.Add(tokens[i++]);
+            }
+            var viewEndTok = i < tokens.Count && (tokens[i].Kind == SqlTokenKind.Semicolon || tokens[i].IsSymbol("/"))
+                ? tokens[i]
+                : (queryTokens.Count > 0 ? queryTokens[^1] : startTok);
+            if (i < tokens.Count && (tokens[i].Kind == SqlTokenKind.Semicolon || tokens[i].IsSymbol("/"))) i++;
+            pos = i;
+
+            engine.BuildView(viewName, queryTokens, ProceduralFlowParserBase.SpanFromTokens(startTok, viewEndTok));
+            return;
+        }
+
         if (i < tokens.Count) i++; // PROCEDURE / FUNCTION / TRIGGER
 
         var rawName = PostgreSql.PostgreSqlParser.ReadQualifiedName(tokens, ref i);

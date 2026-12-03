@@ -20,7 +20,8 @@ public sealed record TableReference(
     bool IsTempTable,
     bool IsCte,
     bool IsVirtualTriggerTable,
-    bool IsFilterOnly = false
+    bool IsFilterOnly = false,
+    bool IsView = false
 );
 
 public sealed record TableSummary(

@@ -60,6 +60,11 @@ const GROUP_STYLES: Record<FlowGroupKind, { border: string; headerBg: string; ba
     headerBg: 'bg-fuchsia-950/80 border-fuchsia-500/40 text-fuchsia-200',
     badge: 'bg-fuchsia-500/25 text-fuchsia-300',
   },
+  expandedView: {
+    border: 'border-cyan-500/70 border-dashed bg-cyan-950/20',
+    headerBg: 'bg-cyan-950/80 border-cyan-500/40 text-cyan-200',
+    badge: 'bg-cyan-500/25 text-cyan-300',
+  },
 };
 
 export function GroupContainerNode({ data, selected }: NodeProps) {

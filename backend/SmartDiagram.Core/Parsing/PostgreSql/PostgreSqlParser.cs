@@ -75,6 +75,10 @@ public sealed class PostgreSqlParser : ISqlParser
         if (tokens[i].IsKeyword("FUNCTION")) return "Function";
         if (tokens[i].IsKeyword("TRIGGER") || (tokens[i].IsKeyword("CONSTRAINT") && i + 1 < tokens.Count && tokens[i + 1].IsKeyword("TRIGGER")))
             return "Trigger";
+        if (tokens[i].IsKeyword("VIEW") ||
+            ((tokens[i].IsKeyword("TEMP") || tokens[i].IsKeyword("TEMPORARY") || tokens[i].IsKeyword("MATERIALIZED")) &&
+             i + 1 < tokens.Count && tokens[i + 1].IsKeyword("VIEW")))
+            return "View";
         return null;
     }
 
@@ -88,10 +92,41 @@ public sealed class PostgreSqlParser : ISqlParser
         var startTok = tokens[pos];
         var i = pos + 1;
         if (i + 2 < tokens.Count && tokens[i].IsKeyword("OR") && tokens[i + 1].IsKeyword("REPLACE")) i += 2;
-        if (i < tokens.Count && tokens[i].IsKeyword("CONSTRAINT")) i++;
-        if (i < tokens.Count) i++; // PROCEDURE / FUNCTION / TRIGGER
+        if (i < tokens.Count && (tokens[i].IsKeyword("CONSTRAINT") || tokens[i].IsKeyword("TEMP") || tokens[i].IsKeyword("TEMPORARY") || tokens[i].IsKeyword("MATERIALIZED"))) i++;
+        if (i < tokens.Count) i++; // PROCEDURE / FUNCTION / TRIGGER / VIEW
 
         var name = ReadQualifiedName(tokens, ref i);
+
+        if (kind == "View")
+        {
+            if (i < tokens.Count && tokens[i].IsSymbol("("))
+            {
+                var pDepth = 1;
+                i++;
+                while (i < tokens.Count && pDepth > 0)
+                {
+                    if (tokens[i].IsSymbol("(")) pDepth++;
+                    else if (tokens[i].IsSymbol(")")) pDepth--;
+                    i++;
+                }
+            }
+            while (i < tokens.Count && !tokens[i].IsKeyword("AS") && tokens[i].Kind != SqlTokenKind.Eof) i++;
+            if (i < tokens.Count && tokens[i].IsKeyword("AS")) i++;
+
+            var queryTokens = new List<SqlToken>();
+            while (i < tokens.Count && tokens[i].Kind != SqlTokenKind.Semicolon && tokens[i].Kind != SqlTokenKind.Eof)
+            {
+                queryTokens.Add(tokens[i++]);
+            }
+            var viewEndTok = i < tokens.Count && tokens[i].Kind == SqlTokenKind.Semicolon
+                ? tokens[i]
+                : (queryTokens.Count > 0 ? queryTokens[^1] : startTok);
+            if (i < tokens.Count && tokens[i].Kind == SqlTokenKind.Semicolon) i++;
+            pos = i;
+
+            engine.BuildView(name, queryTokens, ProceduralFlowParserBase.SpanFromTokens(startTok, viewEndTok));
+            return;
+        }
 
         if (kind == "Trigger")
         {

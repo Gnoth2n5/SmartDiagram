@@ -32,6 +32,7 @@ public static class DataLineageBuilder
         public string ClusterId { get; } = clusterId;
         public bool IsTempTable { get; } = isTemp;
         public bool IsVirtualTriggerTable { get; } = isVirtual;
+        public bool IsView { get; set; }
         public HashSet<TableOperation> Operations { get; } = [];
         public HashSet<TableOperation> SelfOperations { get; } = [];
         public int ReferenceCount { get; set; }
@@ -88,7 +89,7 @@ public static class DataLineageBuilder
             return cluster;
         }
 
-        MutableTable GetOrAddTable(TableReference tbl)
+        MutableTable GetOrAddTable(TableReference tbl, bool recordOperation = true)
         {
             var cluster = GetOrAddCluster(tbl);
             var key = $"{cluster.Id}:{tbl.TableName}";
@@ -108,7 +109,14 @@ public static class DataLineageBuilder
                 cluster.TableCount++;
             }
 
-            entry.Operations.Add(tbl.Operation);
+            if (tbl.IsView)
+            {
+                entry.IsView = true;
+            }
+            if (recordOperation)
+            {
+                entry.Operations.Add(tbl.Operation);
+            }
             entry.ReferenceCount++;
             return entry;
         }
@@ -126,17 +134,25 @@ public static class DataLineageBuilder
                 continue;
             }
 
+            var isViewBuildNode = node.Kind == FlowNodeKind.Select && node.TargetTable is { IsView: true };
+
             MutableTable? targetEntry = null;
             if (node.TargetTable is { IsCte: false } targetRef &&
                 !string.IsNullOrWhiteSpace(targetRef.TableName))
             {
-                targetEntry = GetOrAddTable(targetRef);
+                targetEntry = GetOrAddTable(targetRef, recordOperation: !isViewBuildNode);
             }
 
             var readFilterStatus = new Dictionary<string, bool>(StringComparer.Ordinal);
             var readEntries = new List<MutableTable>();
             foreach (var tbl in nonCteTables)
             {
+                if (isViewBuildNode && tbl.IsView &&
+                    string.Equals(tbl.FullName, node.TargetTable!.FullName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 var entry = GetOrAddTable(tbl);
                 if (tbl.Operation == TableOperation.Read)
                 {
@@ -153,7 +169,7 @@ public static class DataLineageBuilder
             }
 
             if (targetEntry is not null &&
-                node.Kind is FlowNodeKind.Insert or FlowNodeKind.Update or FlowNodeKind.Delete or FlowNodeKind.Merge)
+                (node.Kind is FlowNodeKind.Insert or FlowNodeKind.Update or FlowNodeKind.Delete or FlowNodeKind.Merge || isViewBuildNode))
             {
                 var targetOp = node.TargetTable!.Operation;
                 foreach (var srcEntry in readEntries)
@@ -202,7 +218,8 @@ public static class DataLineageBuilder
                     t.ReferenceCount,
                     t.IsTempTable,
                     t.IsVirtualTriggerTable,
-                    t.SelfOperations.OrderBy(o => o).ToList()))
+                    t.SelfOperations.OrderBy(o => o).ToList(),
+                    t.IsView))
                 .ToList(),
             Edges: edges.Values
                 .Select(e => new LineageEdge(

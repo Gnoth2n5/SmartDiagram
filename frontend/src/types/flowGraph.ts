@@ -21,6 +21,7 @@ export interface TableReference {
   isCte: boolean;
   isVirtualTriggerTable: boolean;
   isFilterOnly?: boolean;
+  isView?: boolean;
 }
 
 export interface TableSummary {
@@ -114,7 +115,8 @@ export type FlowGroupKind =
   | 'tryBlock'
   | 'catchBlock'
   | 'expandedExec'
-  | 'expandedTrigger';
+  | 'expandedTrigger'
+  | 'expandedView';
 
 export interface FlowGroup {
   id: string;
@@ -184,6 +186,7 @@ export interface LineageTableNode {
   isTempTable: boolean;
   isVirtualTriggerTable: boolean;
   selfOperations?: TableOperation[];
+  isView?: boolean;
 }
 
 export interface LineageEdge {
@@ -221,7 +224,7 @@ export interface SqlDialectDescriptor {
   available: boolean;
 }
 
-export type CrossObjectLinkKind = 'execCall' | 'triggerFire';
+export type CrossObjectLinkKind = 'execCall' | 'triggerFire' | 'viewRef';
 
 export interface WorkspaceFileInput {
   fileId: string;

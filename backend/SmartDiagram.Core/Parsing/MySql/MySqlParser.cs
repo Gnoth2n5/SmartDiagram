@@ -40,10 +40,10 @@ public sealed class MySqlParser : ISqlParser
                 continue;
             }
 
-            if (tokens[pos].IsKeyword("CREATE"))
+            if (tokens[pos].IsKeyword("CREATE") || tokens[pos].IsKeyword("ALTER"))
             {
                 var kind = DetectRoutineKind(tokens, pos);
-                if (kind is not null)
+                if (kind is not null && (tokens[pos].IsKeyword("CREATE") || kind == "View"))
                 {
                     FlushAdHoc(engine, pendingAdHoc);
                     ParseCreateRoutine(engine, tokens, ref pos, kind);
@@ -72,7 +72,8 @@ public sealed class MySqlParser : ISqlParser
             if (tokens[i].IsKeyword("PROCEDURE")) return "Procedure";
             if (tokens[i].IsKeyword("FUNCTION")) return "Function";
             if (tokens[i].IsKeyword("TRIGGER")) return "Trigger";
-            if (tokens[i].IsKeyword("TABLE") || tokens[i].IsKeyword("VIEW") || tokens[i].IsKeyword("INDEX")) return null;
+            if (tokens[i].IsKeyword("VIEW")) return "View";
+            if (tokens[i].IsKeyword("TABLE") || tokens[i].IsKeyword("INDEX")) return null;
         }
         return null;
     }
@@ -85,13 +86,44 @@ public sealed class MySqlParser : ISqlParser
     {
         var startTok = tokens[pos];
         var i = pos + 1;
-        while (i < tokens.Count && !tokens[i].IsKeyword("PROCEDURE") && !tokens[i].IsKeyword("FUNCTION") && !tokens[i].IsKeyword("TRIGGER"))
+        while (i < tokens.Count && !tokens[i].IsKeyword("PROCEDURE") && !tokens[i].IsKeyword("FUNCTION") && !tokens[i].IsKeyword("TRIGGER") && !tokens[i].IsKeyword("VIEW"))
         {
             i++;
         }
-        if (i < tokens.Count) i++; // consume PROCEDURE / FUNCTION / TRIGGER
+        if (i < tokens.Count) i++; // consume PROCEDURE / FUNCTION / TRIGGER / VIEW
 
         var name = PostgreSql.PostgreSqlParser.ReadQualifiedName(tokens, ref i);
+
+        if (kind == "View")
+        {
+            if (i < tokens.Count && tokens[i].IsSymbol("("))
+            {
+                var pDepth = 1;
+                i++;
+                while (i < tokens.Count && pDepth > 0)
+                {
+                    if (tokens[i].IsSymbol("(")) pDepth++;
+                    else if (tokens[i].IsSymbol(")")) pDepth--;
+                    i++;
+                }
+            }
+            while (i < tokens.Count && !tokens[i].IsKeyword("AS") && tokens[i].Kind != SqlTokenKind.Eof) i++;
+            if (i < tokens.Count && tokens[i].IsKeyword("AS")) i++;
+
+            var queryTokens = new List<SqlToken>();
+            while (i < tokens.Count && tokens[i].Kind != SqlTokenKind.Semicolon && tokens[i].Kind != SqlTokenKind.Eof)
+            {
+                queryTokens.Add(tokens[i++]);
+            }
+            var viewEndTok = i < tokens.Count && tokens[i].Kind == SqlTokenKind.Semicolon
+                ? tokens[i]
+                : (queryTokens.Count > 0 ? queryTokens[^1] : startTok);
+            if (i < tokens.Count && tokens[i].Kind == SqlTokenKind.Semicolon) i++;
+            pos = i;
+
+            engine.BuildView(name, queryTokens, ProceduralFlowParserBase.SpanFromTokens(startTok, viewEndTok));
+            return;
+        }
         string? timing = null;
         string? triggerTable = null;
         var events = new List<string>();

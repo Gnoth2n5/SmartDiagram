@@ -176,7 +176,11 @@ export async function layoutLineageGraph(
   const rfEdges: Edge[] = lineage.edges
     .filter((e) => validTableIds.has(e.sourceTableId) && validTableIds.has(e.targetTableId))
     .map((e: LineageEdge) => {
-      const st = opEdgeStyle(e.operation);
+      const targetIsView = Boolean(tableLookup.get(e.targetTableId)?.isView);
+      const st =
+        targetIsView && e.operation === 'read'
+          ? { stroke: '#06b6d4', label: 'VIEW' }
+          : opEdgeStyle(e.operation);
       const isRelated =
         !selectedTableId ||
         e.sourceTableId === selectedTableId ||

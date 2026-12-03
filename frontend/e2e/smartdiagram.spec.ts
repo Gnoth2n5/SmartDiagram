@@ -516,4 +516,64 @@ END`
       fullPage: false,
     });
   });
+
+  test('13 - SQL View parses CTE & UNION flow, shows VIEW lineage badge, and links from Procedure', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByTestId('btn-parse-now')).toBeVisible();
+
+    const procSql = `CREATE PROCEDURE dbo.usp_LoadReport
+AS
+BEGIN
+    INSERT INTO dbo.Daily_Report (EmpNo, DeptName)
+    SELECT EmpNo, DeptName
+    FROM dbo.v_EmployeeConsolidated;
+END;`;
+
+    const viewSql = `CREATE OR ALTER VIEW dbo.v_EmployeeConsolidated
+AS
+WITH ActiveStaff AS (
+    SELECT EmpNo, DeptId
+    FROM dbo.Employees
+    WHERE IsActive = 1
+)
+SELECT a.EmpNo, d.DeptName
+FROM ActiveStaff a
+INNER JOIN dbo.Departments d ON a.DeptId = d.DeptId
+UNION ALL
+SELECT e.EmpNo, 'External' AS DeptName
+FROM [HR_SRV].[HR_DB].dbo.hr_staff e;`;
+
+    await setWorkspaceTabs(page, [
+      { fileId: 'tab-proc', fileName: 'usp_LoadReport.sql', dialect: 'tsql', sql: procSql },
+      { fileId: 'tab-view', fileName: 'v_EmployeeConsolidated.sql', dialect: 'tsql', sql: viewSql },
+    ]);
+    await expect(page.getByTestId('workspace-tab')).toHaveCount(2, { timeout: 15000 });
+    await page.waitForTimeout(450);
+
+    // Procedure INSERT node links to View and allows drill-down
+    const insNode = page.locator('[data-testid="flow-node"][data-node-kind="insert"]').first();
+    await expect(insNode).toContainText('View: dbo.v_EmployeeConsolidated');
+    await insNode.getByTestId('btn-drill-down').click({ force: true });
+    await page.waitForTimeout(500);
+
+    await expect(page.getByTestId('active-object-name')).toContainText('dbo.v_EmployeeConsolidated');
+    await expect(page.getByTestId('breadcrumb-bar')).toContainText('dbo.v_EmployeeConsolidated');
+
+    // Switch to Lineage View and verify VIEW badge & Inspector
+    await page.getByTestId('view-lineage').click();
+    await expect(page.getByTestId('lineage-cluster').first()).toBeVisible({ timeout: 15000 });
+    await page.waitForTimeout(450);
+
+    const viewLineageCard = page.locator('[data-testid="lineage-table"][data-table-name="v_EmployeeConsolidated"]').first();
+    await expect(viewLineageCard.getByTestId('view-badge')).toHaveText('VIEW');
+    await viewLineageCard.click({ force: true });
+    await expect(page.getByTestId('inspector-panel')).toContainText('Lineage View');
+    await page.getByTestId('btn-fit-view').click();
+    await page.waitForTimeout(350);
+
+    await page.screenshot({
+      path: path.join(SCREENSHOTS_DIR, '13-sql-view-lineage-and-flow.png'),
+      fullPage: false,
+    });
+  });
 });

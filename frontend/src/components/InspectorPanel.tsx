@@ -62,7 +62,7 @@ export function InspectorPanel() {
           <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-400">
-                Lineage Table
+                {tbl.isView ? 'Lineage View' : 'Lineage Table'}
               </div>
               <div className="text-sm font-semibold text-slate-100 truncate" title={tbl.fullName}>
                 {tbl.tableName}
@@ -81,6 +81,11 @@ export function InspectorPanel() {
               <div className="text-[11px] text-slate-400">Full Name</div>
               <div className="font-mono text-slate-100 break-all">{tbl.fullName}</div>
               <div className="flex flex-wrap gap-1 pt-1">
+                {tbl.isView && (
+                  <span className="px-1.5 py-0.5 rounded border bg-cyan-500/20 text-cyan-300 border-cyan-500/40 text-[10px] uppercase font-bold">
+                    VIEW
+                  </span>
+                )}
                 {tbl.operations.map((op) => (
                   <span key={op} className="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 text-[10px] uppercase font-bold">
                     {op}

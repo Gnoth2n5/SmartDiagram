@@ -13,9 +13,20 @@ internal sealed class TSqlTableExtractor
         string? WhereSummary
     );
 
-    public ExtractionResult Extract(TSqlFragment fragment, string sql, bool inTriggerContext)
+    public ExtractionResult Extract(
+        TSqlFragment fragment,
+        string sql,
+        bool inTriggerContext,
+        IReadOnlySet<string>? externalCteNames = null)
     {
         var cteNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (externalCteNames is not null)
+        {
+            foreach (var name in externalCteNames)
+            {
+                cteNames.Add(name);
+            }
+        }
         CollectCteNames(fragment, cteNames);
 
         var namedTables = new List<NamedTableReference>();

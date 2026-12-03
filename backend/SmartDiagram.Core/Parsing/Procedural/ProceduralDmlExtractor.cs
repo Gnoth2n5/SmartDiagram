@@ -18,9 +18,19 @@ internal static class ProceduralDmlExtractor
         "UNION", "INTERSECT", "EXCEPT", "WHEN", "THEN", "ELSE", "END", "FROM", "AND", "OR"
     };
 
-    public static ExtractionResult Extract(IReadOnlyList<SqlToken> tokens, bool inTriggerContext)
+    public static ExtractionResult Extract(
+        IReadOnlyList<SqlToken> tokens,
+        bool inTriggerContext,
+        IReadOnlySet<string>? externalCteNames = null)
     {
         var cteNames = CollectCteNames(tokens);
+        if (externalCteNames is not null)
+        {
+            foreach (var name in externalCteNames)
+            {
+                cteNames.Add(name);
+            }
+        }
         var tables = new List<TableReference>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var joins = new List<string>();

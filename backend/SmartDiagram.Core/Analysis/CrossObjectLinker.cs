@@ -21,6 +21,8 @@ public static class CrossObjectLinker
     {
         var callablesByFull = new Dictionary<string, List<IndexedCallable>>(StringComparer.OrdinalIgnoreCase);
         var callablesByShort = new Dictionary<string, List<IndexedCallable>>(StringComparer.OrdinalIgnoreCase);
+        var viewsByFull = new Dictionary<string, List<IndexedCallable>>(StringComparer.OrdinalIgnoreCase);
+        var viewsByShort = new Dictionary<string, List<IndexedCallable>>(StringComparer.OrdinalIgnoreCase);
         var triggers = new List<IndexedTrigger>();
 
         foreach (var file in files)
@@ -35,6 +37,15 @@ public static class CrossObjectLinker
 
                     AddToBucket(callablesByFull, normFull, entry);
                     AddToBucket(callablesByShort, normShort, entry);
+                }
+                else if (obj.Kind == "View")
+                {
+                    var normFull = NormalizeIdentifier(obj.Name);
+                    var normShort = StripSchemaPrefix(normFull);
+                    var entry = new IndexedCallable(file.FileId, obj);
+
+                    AddToBucket(viewsByFull, normFull, entry);
+                    AddToBucket(viewsByShort, normShort, entry);
                 }
                 else if (obj.Kind == "Trigger" && !string.IsNullOrWhiteSpace(obj.TargetTable))
                 {
@@ -126,6 +137,49 @@ public static class CrossObjectLinker
                             TargetObjectName: trig.Summary.Name,
                             TriggerTable: trig.Summary.TargetTable,
                             TriggerEvents: trig.Summary.TriggerEvents));
+                    }
+                }
+
+                if (viewsByFull.Count > 0 &&
+                    node.Kind is not (FlowNodeKind.Start or FlowNodeKind.End or FlowNodeKind.TriggerEntry or FlowNodeKind.CommentedBlock))
+                {
+                    var linkedViewKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var tbl in node.Tables)
+                    {
+                        if (tbl.Operation != TableOperation.Read || tbl.IsCte || !string.IsNullOrWhiteSpace(tbl.Server))
+                        {
+                            continue;
+                        }
+
+                        var tblFull = NormalizeIdentifier(tbl.FullName);
+                        var tblShort = NormalizeIdentifier(tbl.TableName);
+
+                        if (node.TargetTable is { IsView: true } selfView)
+                        {
+                            var selfFull = NormalizeIdentifier(selfView.FullName);
+                            if (string.Equals(tblFull, selfFull, StringComparison.OrdinalIgnoreCase))
+                            {
+                                continue;
+                            }
+                        }
+
+                        var viewMatch = FindCallableMatch(viewsByFull, tblFull, file.FileId)
+                            ?? FindCallableMatch(viewsByShort, tblShort, file.FileId);
+
+                        if (viewMatch is null) continue;
+                        var dedupKey = $"{viewMatch.FileId}:{viewMatch.Summary.Id}";
+                        if (!linkedViewKeys.Add(dedupKey)) continue;
+
+                        links.Add(new CrossObjectLink(
+                            LinkId: $"lnk_{++linkSeq}",
+                            Kind: CrossObjectLinkKind.ViewRef,
+                            SourceFileId: file.FileId,
+                            SourceNodeId: node.Id,
+                            TargetFileId: viewMatch.FileId,
+                            TargetObjectId: viewMatch.Summary.Id,
+                            TargetObjectName: viewMatch.Summary.Name,
+                            TriggerTable: null,
+                            TriggerEvents: null));
                     }
                 }
             }

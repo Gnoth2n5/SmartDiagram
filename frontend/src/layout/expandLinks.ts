@@ -99,11 +99,18 @@ function expandSingleLink(
   }
 
   const expGroupId = `${prefix}root`;
-  const groupKind = link.kind === 'execCall' ? 'expandedExec' : 'expandedTrigger';
+  const groupKind =
+    link.kind === 'execCall'
+      ? 'expandedExec'
+      : link.kind === 'viewRef'
+        ? 'expandedView'
+        : 'expandedTrigger';
   const groupTitle =
     link.kind === 'execCall'
       ? `EXEC ${link.targetObjectName}`
-      : `TRIGGER ${link.targetObjectName}`;
+      : link.kind === 'viewRef'
+        ? `VIEW ${link.targetObjectName}`
+        : `TRIGGER ${link.targetObjectName}`;
 
   groups.push({
     id: expGroupId,
