@@ -64,6 +64,30 @@ internal sealed class TSqlTableExtractor
                 targetTable = CreateFromSchemaObject(sel.Into, null, TableOperation.Insert, cteNames, inTriggerContext);
                 AddUnique(resultTables, seenKeys, targetTable);
                 break;
+
+            case CreateTableStatement createTbl when createTbl.SchemaObjectName is not null:
+                targetTable = CreateFromSchemaObject(createTbl.SchemaObjectName, null, TableOperation.Insert, cteNames, inTriggerContext);
+                AddUnique(resultTables, seenKeys, targetTable);
+                break;
+
+            case TruncateTableStatement truncTbl when truncTbl.TableName is not null:
+                targetTable = CreateFromSchemaObject(truncTbl.TableName, null, TableOperation.Delete, cteNames, inTriggerContext);
+                AddUnique(resultTables, seenKeys, targetTable);
+                break;
+
+            case AlterTableStatement alterTbl when alterTbl.SchemaObjectName is not null:
+                targetTable = CreateFromSchemaObject(alterTbl.SchemaObjectName, null, TableOperation.Update, cteNames, inTriggerContext);
+                AddUnique(resultTables, seenKeys, targetTable);
+                break;
+
+            case DropTableStatement dropTbl:
+                foreach (var obj in dropTbl.Objects)
+                {
+                    var dropRef = CreateFromSchemaObject(obj, null, TableOperation.Delete, cteNames, inTriggerContext);
+                    targetTable ??= dropRef;
+                    AddUnique(resultTables, seenKeys, dropRef);
+                }
+                break;
         }
 
         foreach (var tableRef in namedTables)
@@ -211,11 +235,14 @@ internal sealed class TSqlTableExtractor
             namedTables.Add(node);
             if (node.Alias?.Value is string alias && !string.IsNullOrWhiteSpace(alias))
             {
-                aliasMap.TryAdd(alias, node);
+                // Explicit alias (e.g. "FROM RealTable A") always wins over bare target placeholders
+                aliasMap[alias] = node;
             }
-            else if (node.SchemaObject.BaseIdentifier?.Value is string baseName)
+            else if (node.SchemaObject.BaseIdentifier?.Value is string baseName &&
+                     (node.SchemaObject.SchemaIdentifier is not null ||
+                      node.SchemaObject.DatabaseIdentifier is not null ||
+                      node.SchemaObject.ServerIdentifier is not null))
             {
-                // Avoid overwriting an explicit alias mapping with a bare name
                 aliasMap.TryAdd(baseName, node);
             }
 

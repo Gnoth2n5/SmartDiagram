@@ -1,5 +1,7 @@
 <Solution>
   <Folder Name="/backend/">
+    <Project Path="backend/SmartDiagram.Api/SmartDiagram.Api.csproj" />
     <Project Path="backend/SmartDiagram.Core/SmartDiagram.Core.csproj" />
+    <Project Path="backend/SmartDiagram.Tests/SmartDiagram.Tests.csproj" />
   </Folder>
 </Solution>
