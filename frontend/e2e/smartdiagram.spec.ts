@@ -199,6 +199,24 @@ test.describe('SmartDiagram E2E', () => {
       path: path.join(SCREENSHOTS_DIR, '02-node-selected-inspector-sync.png'),
       fullPage: false,
     });
+
+    // Zoom in and verify clicking another node does NOT zoom out / reset viewport
+    const zoomInBtn = page.locator('.react-flow__controls-zoomin');
+    await zoomInBtn.click();
+    await zoomInBtn.click();
+    await zoomInBtn.click();
+    await page.waitForTimeout(250);
+
+    const viewport = page.locator('.react-flow__viewport');
+    const zoomedTransform = await viewport.evaluate((el) => (el as HTMLElement).style.transform);
+
+    const nextNode = page.locator('[data-testid="flow-node"][data-node-kind="insert"]').first();
+    await expect(nextNode).toBeVisible();
+    await nextNode.click({ force: true });
+    await page.waitForTimeout(350);
+
+    const afterClickTransform = await viewport.evaluate((el) => (el as HTMLElement).style.transform);
+    expect(afterClickTransform).toBe(zoomedTransform);
   });
 
   test('03 - Collapse group and toggle noise filters without breaking flow', async ({ page }) => {

@@ -62,6 +62,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
   const [rfEdges, setRfEdges] = useState<Edge[]>([]);
   const [layoutSeq, setLayoutSeq] = useState(0);
   const lastFittedKeyRef = useRef<string>('');
+  const lastLayoutSeqRef = useRef(0);
   const lastFitTriggerRef = useRef(fitTrigger);
   const lastFitSeqRef = useRef(fitViewSeq);
   const prevExpandedRef = useRef<string[]>([]);
@@ -159,11 +160,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     void layoutFilteredGraph(filtered, collapsedGroupIds, nodeMatchesFocus, groupMatchesFocus, linksByNodeId)
       .then(({ nodes, edges }) => {
         if (cancelled) return;
-        const withSelection = nodes.map((n) => ({
-          ...n,
-          selected: n.id === selectedNodeId || n.id === selectedGroupId,
-        }));
-        setRfNodes(withSelection as Node<AnyNodeData>[]);
+        setRfNodes(nodes as Node<AnyNodeData>[]);
         setRfEdges(edges);
         const fitKey = `exec:${document?.objects[0]?.id ?? 'doc'}:${document?.metrics.nodeCount ?? 0}:${expandedLinkIds.join(',')}`;
         if (lastFittedKeyRef.current !== fitKey) {
@@ -186,11 +183,17 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     collapsedGroupIds,
     focusedEntity,
     document,
-    selectedNodeId,
-    selectedGroupId,
     linksByNodeId,
     expandedLinkIds,
   ]);
+
+  const displayNodes = useMemo(() => {
+    if (viewMode !== 'execution') return rfNodes;
+    return rfNodes.map((n) => {
+      const isSelected = n.id === selectedNodeId || n.id === selectedGroupId;
+      return n.selected === isSelected ? n : { ...n, selected: isSelected };
+    });
+  }, [rfNodes, viewMode, selectedNodeId, selectedGroupId]);
 
   useEffect(() => {
     const addedLink = expandedLinkIds.find((id) => !prevExpandedRef.current.includes(id));
@@ -207,18 +210,24 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
       const targetId = pendingFocusIdRef.current;
       if (rfNodes.some((n) => n.id === targetId)) {
         pendingFocusIdRef.current = null;
+        lastLayoutSeqRef.current = layoutSeq;
+        lastFitTriggerRef.current = fitTrigger;
+        lastFitSeqRef.current = fitViewSeq;
         const raf = requestAnimationFrame(() => {
           void fitView({ nodes: [{ id: targetId }], padding: 0.35, duration: 200 });
         });
         return () => cancelAnimationFrame(raf);
       }
+      return;
     }
 
+    const layoutChanged = lastLayoutSeqRef.current !== layoutSeq;
     const triggerChanged =
       lastFitTriggerRef.current !== fitTrigger || lastFitSeqRef.current !== fitViewSeq;
+    lastLayoutSeqRef.current = layoutSeq;
     lastFitTriggerRef.current = fitTrigger;
     lastFitSeqRef.current = fitViewSeq;
-    if (layoutSeq === 0 && !triggerChanged) return;
+    if (!layoutChanged && !triggerChanged) return;
 
     const raf = requestAnimationFrame(() => {
       void fitView({ padding: 0.2, duration: 150 });
@@ -258,7 +267,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
       )}
       <div className="flex-1 min-h-0 relative">
       <ReactFlow
-        nodes={rfNodes}
+        nodes={displayNodes}
         edges={rfEdges}
         nodeTypes={nodeTypes}
         onNodeClick={(_, node) => {
