@@ -1,7 +1,8 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useReactFlow } from '@xyflow/react';
 import {
   Check,
+  ChevronDown,
   Code2,
   Copy,
   Download,
@@ -29,7 +30,26 @@ export function ExportMenu() {
   const [open, setOpen] = useState(false);
   const [previewMode, setPreviewMode] = useState<'mermaid' | 'markdown' | null>(null);
   const [copied, setCopied] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('mousedown', handleMouseDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', handleMouseDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [open]);
 
   const activeTab = tabs.find((t) => t.fileId === activeTabId) ?? tabs[0];
   const fileBase = (document?.objects[0]?.name ?? activeTab?.fileName ?? 'smartdiagram').replace(
@@ -56,15 +76,17 @@ export function ExportMenu() {
 
   return (
     <>
-      <div className="relative">
+      <div ref={menuRef} className="relative">
         <button
           type="button"
           data-testid="btn-export-menu"
+          aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
-          className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+          className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
         >
           <Download className="w-3.5 h-3.5 text-cyan-400" />
           Export
+          <ChevronDown className="w-3 h-3 text-slate-400" />
         </button>
 
         {open && (

@@ -234,7 +234,10 @@ test.describe('SmartDiagram E2E', () => {
     expect(afterCollapseNodes).toBeLessThan(initialNodes);
     await expect(page.locator('[data-testid="flow-group"][data-collapsed="true"]').first()).toBeVisible();
 
-    // Toggle PRINT filter ON -> count increases, then OFF -> count returns
+    // Open Filters popover and toggle PRINT filter ON -> count increases, then OFF -> count returns
+    await page.getByTestId('btn-filters-menu').click();
+    await expect(page.getByTestId('filters-dropdown')).toBeVisible();
+
     const printFilter = page.getByTestId('filter-print');
     await printFilter.click();
     await page.waitForTimeout(350);
@@ -245,6 +248,10 @@ test.describe('SmartDiagram E2E', () => {
     await page.waitForTimeout(350);
     const backNodes = await page.getByTestId('flow-node').count();
     expect(backNodes).toBe(afterCollapseNodes);
+
+    // Close Filters popover cleanly before screenshot
+    await page.getByTestId('btn-filters-menu').click();
+    await expect(page.getByTestId('filters-dropdown')).toBeHidden();
 
     await page.screenshot({
       path: path.join(SCREENSHOTS_DIR, '03-group-collapsed-and-filters.png'),
