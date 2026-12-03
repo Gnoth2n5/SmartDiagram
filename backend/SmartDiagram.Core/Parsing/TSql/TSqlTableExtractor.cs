@@ -11,7 +11,8 @@ internal sealed class TSqlTableExtractor
         IReadOnlyList<ModelTableReference> Tables,
         IReadOnlyList<string> Joins,
         string? WhereSummary,
-        IReadOnlyList<ExtractedJoinRelation> JoinRelations
+        IReadOnlyList<ExtractedJoinRelation> JoinRelations,
+        IReadOnlyList<SelectedColumnInfo>? SelectedColumns = null
     );
 
     public ExtractionResult Extract(
@@ -133,14 +134,120 @@ internal sealed class TSqlTableExtractor
             : null;
 
         var joinRelations = ExtractJoinRelations(fragment, namedTables, topWhere, cteNames, inTriggerContext);
+        var selectedColumns = ExtractSelectColumns(fragment, namedTables, cteNames, inTriggerContext, sql);
 
         return new ExtractionResult(
             targetTable,
             resultTables,
             joins.Distinct(StringComparer.OrdinalIgnoreCase).Take(12).ToList(),
             whereSummary,
-            joinRelations
+            joinRelations,
+            selectedColumns
         );
+    }
+
+    private static IReadOnlyList<SelectedColumnInfo> ExtractSelectColumns(
+        TSqlFragment fragment,
+        List<NamedTableReference> namedTables,
+        HashSet<string> cteNames,
+        bool inTriggerContext,
+        string sql)
+    {
+        var spec = UnwrapPrimaryQuerySpec(fragment);
+        if (spec?.SelectElements is not { Count: > 0 })
+        {
+            return Array.Empty<SelectedColumnInfo>();
+        }
+
+        var modelByAlias = new Dictionary<string, ModelTableReference>(StringComparer.OrdinalIgnoreCase);
+        foreach (var astRef in namedTables)
+        {
+            var model = CreateReference(astRef, TableOperation.Read, cteNames, inTriggerContext);
+            if (!string.IsNullOrWhiteSpace(model.Alias)) modelByAlias.TryAdd(model.Alias, model);
+            if (!string.IsNullOrWhiteSpace(model.TableName)) modelByAlias.TryAdd(model.TableName, model);
+        }
+
+        var result = new List<SelectedColumnInfo>();
+        foreach (var elem in spec.SelectElements)
+        {
+            if (elem is not SelectScalarExpression scalar) continue;
+
+            var exprText = scalar.Expression is not null
+                ? TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(scalar.Expression, sql), 90)
+                : TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(scalar, sql), 90);
+
+            var colRefs = new List<ColumnReferenceExpression>();
+            scalar.Expression?.Accept(new ColumnRefVisitor(colRefs));
+
+            string? sourceTable = null;
+            string? sourceColumn = null;
+            foreach (var cr in colRefs)
+            {
+                var ids = cr.MultiPartIdentifier?.Identifiers;
+                if (ids is { Count: >= 2 })
+                {
+                    var alias = ids[^2].Value;
+                    var col = ids[^1].Value;
+                    if (modelByAlias.TryGetValue(alias, out var tblRef))
+                    {
+                        sourceTable = tblRef.TableName;
+                        sourceColumn = col;
+                        break;
+                    }
+                }
+                else if (ids is { Count: 1 })
+                {
+                    sourceColumn ??= ids[0].Value;
+                }
+            }
+
+            string outputName;
+            if (!string.IsNullOrWhiteSpace(scalar.ColumnName?.Value))
+            {
+                outputName = scalar.ColumnName.Value;
+            }
+            else if (colRefs.FirstOrDefault()?.MultiPartIdentifier?.Identifiers is { Count: > 0 } outIds)
+            {
+                outputName = outIds[^1].Value;
+            }
+            else
+            {
+                outputName = exprText;
+            }
+
+            result.Add(new SelectedColumnInfo(
+                outputName,
+                exprText,
+                sourceTable,
+                sourceColumn,
+                Math.Max(1, scalar.StartLine)));
+        }
+
+        return result;
+    }
+
+    private static QuerySpecification? UnwrapPrimaryQuerySpec(TSqlFragment fragment)
+    {
+        var qExpr = fragment switch
+        {
+            SelectStatement sel => sel.QueryExpression,
+            QueryExpression qe => qe,
+            _ => null
+        };
+        while (qExpr is BinaryQueryExpression bin)
+        {
+            qExpr = bin.FirstQueryExpression;
+        }
+        return qExpr as QuerySpecification;
+    }
+
+    private sealed class ColumnRefVisitor(List<ColumnReferenceExpression> refs) : TSqlFragmentVisitor
+    {
+        public override void ExplicitVisit(ColumnReferenceExpression node)
+        {
+            refs.Add(node);
+            base.ExplicitVisit(node);
+        }
     }
 
     private static IReadOnlyList<ExtractedJoinRelation> ExtractJoinRelations(

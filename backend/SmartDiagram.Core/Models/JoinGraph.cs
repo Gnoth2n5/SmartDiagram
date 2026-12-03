@@ -15,6 +15,20 @@ public sealed record JoinColumnPair(
     int Line
 );
 
+public sealed record SelectedColumnInfo(
+    string OutputName,
+    string Expression,
+    string? SourceTable,
+    string? SourceColumn,
+    int Line
+);
+
+public sealed record ViewProjectionSummary(
+    string ViewName,
+    IReadOnlyList<SelectedColumnInfo> Columns,
+    int StartLine
+);
+
 public sealed record ExtractedJoinRelation(
     TableReference LeftTable,
     TableReference RightTable,
@@ -33,7 +47,8 @@ public sealed record JoinTableNode(
     string? Schema,
     IReadOnlyList<string> Aliases,
     IReadOnlyList<string> JoinColumns,
-    bool IsView
+    bool IsView,
+    IReadOnlyList<string>? SelectedColumns = null
 );
 
 public sealed record JoinGraphEdge(
@@ -48,5 +63,6 @@ public sealed record JoinGraphEdge(
 
 public sealed record JoinGraph(
     IReadOnlyList<JoinTableNode> Tables,
-    IReadOnlyList<JoinGraphEdge> Edges
+    IReadOnlyList<JoinGraphEdge> Edges,
+    IReadOnlyList<ViewProjectionSummary>? Projections = null
 );

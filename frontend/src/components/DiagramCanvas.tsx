@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Eye } from 'lucide-react';
 import {
   Background,
   BackgroundVariant,
@@ -60,6 +61,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     selectedLineageTableId,
     selectedJoinTableId,
     selectedJoinEdge,
+    selectedJoinProjection,
     fitViewSeq,
     error,
     selectNode,
@@ -68,6 +70,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     selectLineageEdge,
     selectJoinTable,
     selectJoinEdge,
+    selectJoinProjection,
     navigateBreadcrumb,
     toggleIndirectLineage,
   } = useDiagramStore();
@@ -432,6 +435,29 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
               <span className="text-sky-300">─── INNER</span>
               <span className="text-amber-300">┄┄ LEFT (+) / RIGHT</span>
               <span className="text-purple-300">┄┄ FULL</span>
+              {document?.joinGraph?.projections && document.joinGraph.projections.length > 0 && (() => {
+                const proj = document.joinGraph.projections[0];
+                const active = selectedJoinProjection?.viewName === proj.viewName;
+                return (
+                  <button
+                    type="button"
+                    data-testid="btn-view-projection"
+                    onClick={() => selectJoinProjection(active ? null : proj)}
+                    title={`Inspect SELECT output columns for ${proj.viewName}`}
+                    className={[
+                      'flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-semibold cursor-pointer transition-colors',
+                      active
+                        ? 'bg-cyan-500/25 text-cyan-200 border-cyan-400'
+                        : 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40 hover:bg-cyan-500/25',
+                    ].join(' ')}
+                  >
+                    <Eye className="w-3 h-3" />
+                    <span>
+                      SELECT: {proj.viewName} ({proj.columns.length} cols)
+                    </span>
+                  </button>
+                );
+              })()}
             </div>
           )}
         </Panel>

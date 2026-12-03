@@ -623,10 +623,17 @@ WHERE
     await expect(page.getByTestId('join-table')).toHaveCount(5, { timeout: 15000 });
     await page.waitForTimeout(450);
 
-    // Click ORD_ITEM table to highlight its join neighbors and open Inspector
+    // Inspect View SELECT output projection panel
+    const projBtn = page.getByTestId('btn-view-projection');
+    await expect(projBtn).toContainText('V_SHIPPING_SUMMARY (4 cols)');
+    await projBtn.click();
+    const inspector = page.getByTestId('inspector-panel');
+    await expect(inspector).toContainText('VIEW SELECT OUTPUT (4)');
+    await expect(inspector.getByTestId('projection-col-row')).toHaveCount(4);
+
+    // Click ORD_ITEM table to highlight its join neighbors and check Selected Columns + Join Connections
     const itemNode = page.locator('[data-testid="join-table"][data-table-name="ORD_ITEM"]').first();
     await itemNode.click({ force: true });
-    const inspector = page.getByTestId('inspector-panel');
     await expect(inspector).toBeVisible();
     await expect(inspector).toContainText('Join Connections');
     await page.getByTestId('btn-fit-view').click();

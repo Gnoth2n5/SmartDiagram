@@ -201,17 +201,7 @@ public sealed class OraclePlSqlParser : ISqlParser
             while (i < tokens.Count && !tokens[i].IsKeyword("VIEW")) i++;
             if (i < tokens.Count) i++; // VIEW
             var viewName = PostgreSql.PostgreSqlParser.ReadQualifiedName(tokens, ref i);
-            if (i < tokens.Count && tokens[i].IsSymbol("("))
-            {
-                var pDepth = 1;
-                i++;
-                while (i < tokens.Count && pDepth > 0)
-                {
-                    if (tokens[i].IsSymbol("(")) pDepth++;
-                    else if (tokens[i].IsSymbol(")")) pDepth--;
-                    i++;
-                }
-            }
+            var viewColumns = ProceduralFlowParserBase.ReadViewColumnHeader(tokens, ref i);
             while (i < tokens.Count && !tokens[i].IsKeyword("AS") && tokens[i].Kind != SqlTokenKind.Eof) i++;
             if (i < tokens.Count && tokens[i].IsKeyword("AS")) i++;
 
@@ -226,7 +216,7 @@ public sealed class OraclePlSqlParser : ISqlParser
             if (i < tokens.Count && (tokens[i].Kind == SqlTokenKind.Semicolon || tokens[i].IsSymbol("/"))) i++;
             pos = i;
 
-            engine.BuildView(viewName, queryTokens, ProceduralFlowParserBase.SpanFromTokens(startTok, viewEndTok));
+            engine.BuildView(viewName, queryTokens, ProceduralFlowParserBase.SpanFromTokens(startTok, viewEndTok), viewColumns);
             return;
         }
 

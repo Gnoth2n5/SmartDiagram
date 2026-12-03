@@ -5,7 +5,9 @@ import {
   Check,
   Copy,
   Database,
+  Eye,
   MessageSquareText,
+  Search,
   Server,
   X,
 } from 'lucide-react';
@@ -21,14 +23,17 @@ export function InspectorPanel() {
     selectedLineageEdge,
     selectedJoinTableId,
     selectedJoinEdge,
+    selectedJoinProjection,
     selectNode,
     selectLineageTable,
     selectJoinTable,
     selectJoinEdge,
+    selectJoinProjection,
     requestJumpToLine,
     setFocusedEntity,
   } = useDiagramStore();
   const [copied, setCopied] = useState(false);
+  const [projFilter, setProjFilter] = useState('');
 
   if (!document) return null;
 
@@ -272,6 +277,92 @@ export function InspectorPanel() {
 
   const joinGraph = document.joinGraph ?? null;
 
+  if (selectedJoinProjection && joinGraph) {
+    const q = projFilter.trim().toLowerCase();
+    const filteredCols = q
+      ? selectedJoinProjection.columns.filter(
+          (c) =>
+            c.outputName.toLowerCase().includes(q) ||
+            c.expression.toLowerCase().includes(q) ||
+            (c.sourceTable ?? '').toLowerCase().includes(q) ||
+            (c.sourceColumn ?? '').toLowerCase().includes(q)
+        )
+      : selectedJoinProjection.columns;
+
+    return (
+      <aside
+        data-testid="inspector-panel"
+        className="w-[360px] shrink-0 h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden"
+      >
+        <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-cyan-400">
+              <Eye className="w-3 h-3" />
+              <span>VIEW SELECT OUTPUT ({selectedJoinProjection.columns.length})</span>
+            </div>
+            <div className="text-sm font-semibold text-slate-100 truncate">
+              {selectedJoinProjection.viewName}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => selectJoinProjection(null)}
+            className="p-1 rounded hover:bg-slate-800 text-slate-400 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-3.5 space-y-2.5 overflow-y-auto text-xs flex-1">
+          {selectedJoinProjection.columns.length > 6 && (
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={projFilter}
+                onChange={(e) => setProjFilter(e.target.value)}
+                placeholder="Filter columns or source tables..."
+                className="w-full pl-8 pr-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500/60"
+              />
+            </div>
+          )}
+
+          <div className="space-y-1">
+            {filteredCols.map((col, idx) => (
+              <button
+                key={`${col.outputName}-${idx}`}
+                type="button"
+                data-testid="projection-col-row"
+                onClick={() => requestJumpToLine(col.line, col.line)}
+                className="w-full text-left px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 hover:border-cyan-500/50 space-y-0.5 cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono font-semibold text-slate-100 truncate">
+                    <span className="text-slate-500 mr-1.5 text-[10px]">#{idx + 1}</span>
+                    {col.outputName}
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {col.sourceTable && (
+                      <span className="px-1.5 py-0.2 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-mono text-[10px] max-w-[140px] truncate">
+                        {col.sourceColumn ? `${col.sourceTable}.${col.sourceColumn}` : col.sourceTable}
+                      </span>
+                    )}
+                    <span className="font-mono text-[10px] text-slate-400">L{col.line}</span>
+                  </div>
+                </div>
+                {col.expression && col.expression.toLowerCase() !== col.outputName.toLowerCase() && (
+                  <div className="text-[10px] font-mono text-slate-400 truncate" title={col.expression}>
+                    {col.expression}
+                  </div>
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
+      </aside>
+    );
+  }
+
   if (selectedJoinEdge && joinGraph) {
     const src = joinGraph.tables.find((t) => t.id === selectedJoinEdge.sourceTableId);
     const dst = joinGraph.tables.find((t) => t.id === selectedJoinEdge.targetTableId);
@@ -389,6 +480,24 @@ export function InspectorPanel() {
                 </div>
               )}
             </div>
+
+            {tbl.selectedColumns && tbl.selectedColumns.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold text-slate-400">
+                  Selected Columns ({tbl.selectedColumns.length})
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {tbl.selectedColumns.map((col) => (
+                    <span
+                      key={col}
+                      className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-mono text-[10px]"
+                    >
+                      {col}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <div className="text-[11px] font-semibold text-slate-400">

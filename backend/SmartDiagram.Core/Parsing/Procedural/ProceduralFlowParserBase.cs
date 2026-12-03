@@ -148,7 +148,35 @@ internal sealed class ProceduralFlowParserBase
         AddEndNodeWithId(endId, endLabel, new SourceSpan(objectSpan.EndLine, 1, objectSpan.EndLine, 1, objectSpan.StartOffset + objectSpan.Length, 0));
     }
 
-    public void BuildView(string viewName, IReadOnlyList<SqlToken> queryTokens, SourceSpan objectSpan)
+    internal static IReadOnlyList<string>? ReadViewColumnHeader(IReadOnlyList<SqlToken> tokens, ref int i)
+    {
+        if (i >= tokens.Count || !tokens[i].IsSymbol("("))
+        {
+            return null;
+        }
+
+        var cols = new List<string>();
+        var pDepth = 1;
+        i++;
+        while (i < tokens.Count && pDepth > 0)
+        {
+            var tok = tokens[i];
+            if (tok.IsSymbol("(")) pDepth++;
+            else if (tok.IsSymbol(")")) pDepth--;
+            else if (pDepth == 1 && tok.IsIdentOrWord)
+            {
+                cols.Add(tok.Value);
+            }
+            i++;
+        }
+        return cols;
+    }
+
+    public void BuildView(
+        string viewName,
+        IReadOnlyList<SqlToken> queryTokens,
+        SourceSpan objectSpan,
+        IReadOnlyList<string>? viewColumns = null)
     {
         queryTokens = UnwrapOuterParens(queryTokens);
         var objId = $"obj_{++_objSeq}";
@@ -257,7 +285,7 @@ internal sealed class ProceduralFlowParserBase
                 Tables: tables,
                 SqlSnippet: SliceSql(cteSpan, 220),
                 LeadingComment: ClaimLeadingComment(cteSpan.StartLine),
-                Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null, ext.JoinRelations),
+                Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null, ext.JoinRelations, ext.SelectedColumns, ext.SelectedColumnsByTable),
                 Span: cteSpan,
                 IsNoise: false));
 
@@ -332,6 +360,14 @@ internal sealed class ProceduralFlowParserBase
                 if (srcPreview.Count > 0) subParts.Add($"← {string.Join(", ", srcPreview)}{srcExtra}");
                 var subtitle = subParts.Count > 0 ? string.Join(" · ", subParts) : "View Query";
 
+                var branchProjections = ext.SelectedColumns;
+                if (idx == 0 && viewColumns is { Count: > 0 } && branchProjections is { Count: > 0 })
+                {
+                    branchProjections = branchProjections
+                        .Select((c, ci) => ci < viewColumns.Count ? c with { OutputName = viewColumns[ci] } : c)
+                        .ToList();
+                }
+
                 var branchId = $"n_{++_nodeSeq}";
                 _nodes.Add(new FlowNode(
                     Id: branchId,
@@ -343,7 +379,7 @@ internal sealed class ProceduralFlowParserBase
                     Tables: tables,
                     SqlSnippet: SliceSql(branchSpan, 220),
                     LeadingComment: ClaimLeadingComment(branchSpan.StartLine),
-                    Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null, ext.JoinRelations),
+                    Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null, ext.JoinRelations, branchProjections, ext.SelectedColumnsByTable),
                     Span: branchSpan,
                     IsNoise: false));
 
@@ -1181,7 +1217,9 @@ internal sealed class ProceduralFlowParserBase
                 IsDynamicSql: isDynamicSql,
                 TriggerTable: null,
                 TriggerEvents: null,
-                JoinRelations: extraction.JoinRelations),
+                JoinRelations: extraction.JoinRelations,
+                SelectedColumns: extraction.SelectedColumns,
+                TableSelectedColumns: extraction.SelectedColumnsByTable),
             Span: span,
             IsNoise: isNoise));
 

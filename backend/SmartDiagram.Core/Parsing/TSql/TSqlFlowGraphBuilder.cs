@@ -296,6 +296,7 @@ internal sealed class TSqlFlowGraphBuilder
 
         var startId = AddTerminalNode(FlowNodeKind.Start, $"VIEW {viewFullName}", "SQL View", null, span);
         var endId = NextNodeId();
+        var viewHeaderCols = view.Columns?.Select(c => c.Value).Where(v => !string.IsNullOrWhiteSpace(v)).ToList();
 
         var cteNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var ctes = view.SelectStatement?.WithCtesAndXmlNamespaces?.CommonTableExpressions;
@@ -345,7 +346,7 @@ internal sealed class TSqlFlowGraphBuilder
                     Tables: tables,
                     SqlSnippet: TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(cte, _sql), 220),
                     LeadingComment: _commentMapper.ClaimLeadingComment(cteSpan.StartLine),
-                    Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null, ext.JoinRelations),
+                    Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null, ext.JoinRelations, ext.SelectedColumns),
                     Span: cteSpan,
                     IsNoise: false));
 
@@ -419,6 +420,14 @@ internal sealed class TSqlFlowGraphBuilder
                 if (srcPreview.Count > 0) subtitleParts.Add($"← {string.Join(", ", srcPreview)}");
                 var subtitle = subtitleParts.Count > 0 ? string.Join(" · ", subtitleParts) : "View Query";
 
+                var branchProjections = ext.SelectedColumns;
+                if (idx == 0 && viewHeaderCols is { Count: > 0 } && branchProjections is { Count: > 0 })
+                {
+                    branchProjections = branchProjections
+                        .Select((c, ci) => ci < viewHeaderCols.Count ? c with { OutputName = viewHeaderCols[ci] } : c)
+                        .ToList();
+                }
+
                 var branchNodeId = NextNodeId();
                 _nodes.Add(new FlowNode(
                     Id: branchNodeId,
@@ -430,7 +439,7 @@ internal sealed class TSqlFlowGraphBuilder
                     Tables: tables,
                     SqlSnippet: TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(spec, _sql), 220),
                     LeadingComment: _commentMapper.ClaimLeadingComment(branchSpan.StartLine),
-                    Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null, ext.JoinRelations),
+                    Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null, ext.JoinRelations, branchProjections),
                     Span: branchSpan,
                     IsNoise: false));
 
@@ -912,7 +921,8 @@ internal sealed class TSqlFlowGraphBuilder
                 IsDynamicSql: isDynamicSql,
                 TriggerTable: null,
                 TriggerEvents: null,
-                JoinRelations: extraction.JoinRelations),
+                JoinRelations: extraction.JoinRelations,
+                SelectedColumns: extraction.SelectedColumns),
             Span: span,
             IsNoise: isNoise
         ));

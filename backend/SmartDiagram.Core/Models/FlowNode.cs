@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace SmartDiagram.Core.Models;
 
 public enum FlowNodeKind
@@ -34,7 +36,9 @@ public sealed record NodeDetails(
     bool IsDynamicSql,
     string? TriggerTable,
     IReadOnlyList<string>? TriggerEvents,
-    IReadOnlyList<ExtractedJoinRelation>? JoinRelations = null
+    IReadOnlyList<ExtractedJoinRelation>? JoinRelations = null,
+    IReadOnlyList<SelectedColumnInfo>? SelectedColumns = null,
+    [property: JsonIgnore] IReadOnlyDictionary<string, List<string>>? TableSelectedColumns = null
 );
 
 public sealed record FlowNode(
