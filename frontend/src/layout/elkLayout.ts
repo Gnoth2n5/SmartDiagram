@@ -1,9 +1,10 @@
-import ELK, { type ElkExtendedEdge, type ElkNode } from 'elkjs/lib/elk.bundled.js';
+import ELK, { type ElkExtendedEdge, type ElkNode } from 'elkjs/lib/elk-api.js';
+import elkWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
 import { MarkerType, type Edge, type Node } from '@xyflow/react';
 import type { FlowEdge, FlowEdgeKind, FlowGroup, FlowNode } from '../types/flowGraph';
 import type { CollapsedGroupSummary, FilteredGraph } from './filterGraph';
 
-const elk = new ELK();
+const elk = new ELK({ workerUrl: elkWorkerUrl });
 
 export type DiagramNodeData =
   | {
@@ -93,24 +94,28 @@ export async function layoutFilteredGraph(
   const collapsedSet = new Set(collapsedGroupIds);
   const elkNodeMap = new Map<string, ElkNode>();
 
-  // Create ELK containers for groups
+  // Create ELK containers for groups (omit undefined keys cleanly)
   for (const grp of graph.groups) {
     const isCollapsed = collapsedSet.has(grp.id);
-    elkNodeMap.set(grp.id, {
-      id: grp.id,
-      width: isCollapsed ? 310 : undefined,
-      height: isCollapsed ? 96 : undefined,
-      children: isCollapsed ? undefined : [],
-      layoutOptions: isCollapsed
-        ? undefined
-        : {
-            'elk.padding': '[top=56,left=24,bottom=24,right=24]',
-            'elk.algorithm': 'layered',
-            'elk.direction': 'DOWN',
-            'elk.layered.spacing.nodeNodeBetweenLayers': '40',
-            'elk.spacing.nodeNode': '28',
-          },
-    });
+    if (isCollapsed) {
+      elkNodeMap.set(grp.id, {
+        id: grp.id,
+        width: 310,
+        height: 96,
+      });
+    } else {
+      elkNodeMap.set(grp.id, {
+        id: grp.id,
+        children: [],
+        layoutOptions: {
+          'elk.padding': '[top=56,left=24,bottom=24,right=24]',
+          'elk.algorithm': 'layered',
+          'elk.direction': 'DOWN',
+          'elk.layered.spacing.nodeNodeBetweenLayers': '40',
+          'elk.spacing.nodeNode': '28',
+        },
+      });
+    }
   }
 
   // Create ELK leaf nodes
@@ -144,8 +149,10 @@ export async function layoutFilteredGraph(
   }
 
   const validIds = new Set(elkNodeMap.keys());
+  // Omit loopBack edges from ELK's layering pass so WHILE conditions remain at the top of loop groups;
+  // loopBack edges are still rendered in React Flow below.
   const elkEdges: ElkExtendedEdge[] = graph.edges
-    .filter((e) => validIds.has(e.source) && validIds.has(e.target))
+    .filter((e) => e.kind !== 'loopBack' && validIds.has(e.source) && validIds.has(e.target))
     .map((e) => ({
       id: e.id,
       sources: [e.source],
@@ -161,7 +168,6 @@ export async function layoutFilteredGraph(
       'elk.edgeRouting': 'ORTHOGONAL',
       'elk.layered.spacing.nodeNodeBetweenLayers': '46',
       'elk.spacing.nodeNode': '32',
-      'elk.layered.crossingMinimization.strategy': 'LAYER_SWEEP',
     },
     children: rootChildren,
     edges: elkEdges,

@@ -180,6 +180,10 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
         focusedEntity: null,
       });
       await get().parseNow(true);
+      const firstObj = get().document?.objects[0];
+      if (firstObj && firstObj.span.startLine > 1) {
+        get().requestJumpToLine(firstObj.span.startLine, firstObj.span.startLine);
+      }
     } catch (err) {
       set({
         isLoading: false,

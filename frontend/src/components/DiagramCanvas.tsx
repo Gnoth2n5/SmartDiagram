@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Background,
   BackgroundVariant,
@@ -43,6 +43,10 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
   const { fitView } = useReactFlow();
   const [rfNodes, setRfNodes] = useState<Node<DiagramNodeData>[]>([]);
   const [rfEdges, setRfEdges] = useState<Edge[]>([]);
+  const [layoutSeq, setLayoutSeq] = useState(0);
+  const lastFittedDocRef = useRef<unknown>(null);
+  const lastFitTriggerRef = useRef(fitTrigger);
+  const lastFitSeqRef = useRef(fitViewSeq);
 
   const filtered = useMemo(() => {
     if (!document) return null;
@@ -87,8 +91,8 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
       return { isFocused: hasMatch, isDimmed: !hasMatch };
     };
 
-    void layoutFilteredGraph(filtered, collapsedGroupIds, nodeMatchesFocus, groupMatchesFocus).then(
-      ({ nodes, edges }) => {
+    void layoutFilteredGraph(filtered, collapsedGroupIds, nodeMatchesFocus, groupMatchesFocus)
+      .then(({ nodes, edges }) => {
         if (cancelled) return;
         const withSelection = nodes.map((n) => ({
           ...n,
@@ -96,22 +100,34 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
         }));
         setRfNodes(withSelection);
         setRfEdges(edges);
-      }
-    );
+        if (lastFittedDocRef.current !== document) {
+          lastFittedDocRef.current = document;
+          setLayoutSeq((s) => s + 1);
+        }
+      })
+      .catch((err) => {
+        console.error('ELK layout failed:', err);
+      });
 
     return () => {
       cancelled = true;
     };
   }, [filtered, collapsedGroupIds, focusedEntity, document, selectedNodeId, selectedGroupId]);
 
-  // Fit view when document reloads or user clicks Fit
+  // Fit view only AFTER ELK layout finishes for a new document or explicit Fit trigger
   useEffect(() => {
     if (rfNodes.length === 0) return;
-    const t = setTimeout(() => {
-      void fitView({ padding: 0.15, duration: 250 });
-    }, 50);
-    return () => clearTimeout(t);
-  }, [fitViewSeq, fitTrigger, fitView, rfNodes.length > 0]);
+    const triggerChanged =
+      lastFitTriggerRef.current !== fitTrigger || lastFitSeqRef.current !== fitViewSeq;
+    lastFitTriggerRef.current = fitTrigger;
+    lastFitSeqRef.current = fitViewSeq;
+    if (layoutSeq === 0 && !triggerChanged) return;
+
+    const raf = requestAnimationFrame(() => {
+      void fitView({ padding: 0.1, duration: 150 });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [layoutSeq, fitTrigger, fitViewSeq, fitView, rfNodes.length]);
 
   return (
     <div className="h-full w-full relative bg-slate-950">
@@ -130,7 +146,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
         onPaneClick={() => {
           selectNode(null, false);
         }}
-        minZoom={0.1}
+        minZoom={0.04}
         maxZoom={2}
         proOptions={{ hideAttribution: true }}
       >

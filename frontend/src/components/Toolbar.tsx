@@ -68,19 +68,19 @@ export function Toolbar({ onFitView }: { onFitView: () => void }) {
   const focusValue = focusedEntity ? `${focusedEntity.type}:${focusedEntity.value}` : '';
 
   return (
-    <header className="h-13 shrink-0 bg-slate-900 border-b border-slate-800 px-3 flex items-center justify-between gap-2 overflow-x-auto">
-      <div className="flex items-center gap-2.5 shrink-0">
-        <div className="flex items-center gap-2 pr-2 border-r border-slate-800">
-          <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center shadow-sm">
-            <Sparkles className="w-4 h-4 text-white" />
+    <header className="h-12 shrink-0 bg-slate-900 border-b border-slate-800 px-2.5 flex items-center justify-between gap-2 overflow-x-auto">
+      <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 pr-2 border-r border-slate-800">
+          <div className="w-6 h-6 rounded-md bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center shadow-sm">
+            <Sparkles className="w-3.5 h-3.5 text-white" />
           </div>
           <div className="leading-tight">
-            <div className="text-sm font-bold tracking-tight text-slate-100">SmartDiagram</div>
-            <div className="text-[10px] text-slate-400">SQL Execution Flow</div>
+            <div className="text-xs font-bold tracking-tight text-slate-100">SmartDiagram</div>
+            <div className="text-[9px] text-slate-400">SQL Flow</div>
           </div>
         </div>
 
-        <span className="px-2 py-1 text-[11px] font-semibold rounded bg-slate-800 text-cyan-300 border border-slate-700 uppercase">
+        <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-slate-800 text-cyan-300 border border-slate-700 uppercase">
           {dialect}
         </span>
 
@@ -89,10 +89,10 @@ export function Toolbar({ onFitView }: { onFitView: () => void }) {
           data-testid="btn-load-sample"
           onClick={() => void loadSample()}
           disabled={isLoading}
-          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-200 border border-cyan-500/40 transition-colors cursor-pointer disabled:opacity-50"
+          className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-200 border border-cyan-500/40 transition-colors cursor-pointer disabled:opacity-50"
         >
           <FileCode2 className="w-3.5 h-3.5" />
-          Load Sample (procedure.sql)
+          Load Sample
         </button>
 
         <button
@@ -101,7 +101,7 @@ export function Toolbar({ onFitView }: { onFitView: () => void }) {
           onClick={() => void parseNow(true)}
           disabled={isLoading}
           title="Re-parse SQL (Ctrl+Enter)"
-          className="flex items-center gap-1 px-2 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors cursor-pointer disabled:opacity-50"
+          className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors cursor-pointer disabled:opacity-50"
         >
           {isLoading ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />
@@ -112,10 +112,9 @@ export function Toolbar({ onFitView }: { onFitView: () => void }) {
         </button>
       </div>
 
-      <div className="flex items-center gap-1.5 shrink-0">
-        <span className="flex items-center gap-1 text-[11px] text-slate-400 mr-1">
+      <div className="flex items-center gap-1 shrink-0">
+        <span className="flex items-center gap-1 text-[11px] text-slate-400 mr-0.5">
           <Filter className="w-3 h-3" />
-          Noise:
         </span>
         {FILTER_OPTIONS.map((opt) => {
           const active = filters[opt.key];
@@ -128,7 +127,7 @@ export function Toolbar({ onFitView }: { onFitView: () => void }) {
               aria-pressed={active}
               onClick={() => toggleFilter(opt.key)}
               className={[
-                'px-2 py-1 rounded text-[11px] font-medium border transition-colors cursor-pointer flex items-center gap-1',
+                'px-1.5 py-1 rounded text-[11px] font-medium border transition-colors cursor-pointer flex items-center gap-1',
                 active
                   ? 'bg-slate-700/80 text-slate-100 border-slate-500'
                   : 'bg-slate-950/70 text-slate-500 border-slate-800 hover:text-slate-300',
@@ -178,7 +177,7 @@ export function Toolbar({ onFitView }: { onFitView: () => void }) {
               const value = v.slice(idx + 1);
               setFocusedEntity({ type, value });
             }}
-            className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-slate-200 max-w-[190px] focus:outline-none focus:border-cyan-500"
+            className="bg-slate-950 border border-slate-700 rounded px-1.5 py-1 text-[11px] text-slate-200 max-w-[165px] focus:outline-none focus:border-cyan-500"
           >
             <option value="">Focus: All Tables & Servers</option>
             {servers.length > 0 && (
