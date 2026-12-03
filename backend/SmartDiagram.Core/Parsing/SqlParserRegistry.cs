@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace SmartDiagram.Core.Parsing;
 
 public sealed record SqlDialectDescriptor(string Id, string Name, bool Available);
@@ -57,7 +59,11 @@ public sealed class SqlParserRegistry
             upper.Contains("EXECUTE IMMEDIATE", StringComparison.Ordinal) ||
             upper.Contains(":NEW.", StringComparison.Ordinal) ||
             upper.Contains(":OLD.", StringComparison.Ordinal) ||
-            upper.Contains("RAISE_APPLICATION_ERROR", StringComparison.Ordinal))
+            upper.Contains("RAISE_APPLICATION_ERROR", StringComparison.Ordinal) ||
+            upper.Contains("(+)", StringComparison.Ordinal) ||
+            Regex.IsMatch(sql, @"\b(DECODE|NVL)\s*\(", RegexOptions.IgnoreCase) ||
+            Regex.IsMatch(sql, @"\b(SYSDATE|VARCHAR2)\b", RegexOptions.IgnoreCase) ||
+            Regex.IsMatch(sql, @"\bFROM\s+DUAL\b", RegexOptions.IgnoreCase))
         {
             return "oracle";
         }

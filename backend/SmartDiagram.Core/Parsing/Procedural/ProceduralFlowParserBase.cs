@@ -140,6 +140,7 @@ internal sealed class ProceduralFlowParserBase
 
     public void BuildView(string viewName, IReadOnlyList<SqlToken> queryTokens, SourceSpan objectSpan)
     {
+        queryTokens = UnwrapOuterParens(queryTokens);
         var objId = $"obj_{++_objSeq}";
         _objects.Add(new SqlObjectSummary(objId, "View", viewName, null, null, objectSpan));
 
@@ -305,19 +306,20 @@ internal sealed class ProceduralFlowParserBase
                 var tables = new List<TableReference> { viewTargetRef };
                 tables.AddRange(ext.Tables);
 
-                var srcPreview = ext.Tables
+                var allSources = ext.Tables
                     .Where(t => !string.Equals(t.FullName, viewName, StringComparison.OrdinalIgnoreCase))
                     .Select(t => t.TableName)
                     .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .Take(3)
                     .ToList();
+                var srcPreview = allSources.Take(3).ToList();
+                var srcExtra = allSources.Count > 3 ? $" (+{allSources.Count - 3})" : string.Empty;
 
                 var branchLabel = isMulti
                     ? $"Branch {idx + 1} → {tableName}"
                     : $"SELECT → {tableName}";
                 var subParts = new List<string>();
                 if (!string.IsNullOrWhiteSpace(setOp)) subParts.Add(setOp);
-                if (srcPreview.Count > 0) subParts.Add($"← {string.Join(", ", srcPreview)}");
+                if (srcPreview.Count > 0) subParts.Add($"← {string.Join(", ", srcPreview)}{srcExtra}");
                 var subtitle = subParts.Count > 0 ? string.Join(" · ", subParts) : "View Query";
 
                 var branchId = $"n_{++_nodeSeq}";
@@ -367,6 +369,38 @@ internal sealed class ProceduralFlowParserBase
         }
 
         AddEndNodeWithId(endId, "End View", new SourceSpan(objectSpan.EndLine, 1, objectSpan.EndLine, 1, objectSpan.StartOffset + objectSpan.Length, 0));
+    }
+
+    private static IReadOnlyList<SqlToken> UnwrapOuterParens(IReadOnlyList<SqlToken> tokens)
+    {
+        var current = tokens;
+        while (current.Count >= 2 && current[0].IsSymbol("(") && current[^1].IsSymbol(")"))
+        {
+            var depth = 0;
+            var closesAtEnd = true;
+            for (var i = 0; i < current.Count - 1; i++)
+            {
+                if (current[i].IsSymbol("(")) depth++;
+                else if (current[i].IsSymbol(")"))
+                {
+                    depth--;
+                    if (depth == 0)
+                    {
+                        closesAtEnd = false;
+                        break;
+                    }
+                }
+            }
+
+            if (!closesAtEnd || depth != 1)
+            {
+                break;
+            }
+
+            current = current.Skip(1).Take(current.Count - 2).ToList();
+        }
+
+        return current;
     }
 
     private static List<(List<SqlToken> Tokens, string? SetOpLabel)> SplitViewBranches(List<SqlToken> tokens)

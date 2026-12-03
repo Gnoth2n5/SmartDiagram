@@ -23,4 +23,6 @@ publish-iis/
 *.log
 .env.local
 procedure.sql
+oracle_view.sql
 
+oracle_view.sql

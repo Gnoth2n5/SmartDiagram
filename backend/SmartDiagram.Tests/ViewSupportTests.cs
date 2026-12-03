@@ -1,5 +1,6 @@
 using SmartDiagram.Core.Analysis;
 using SmartDiagram.Core.Models;
+using SmartDiagram.Core.Parsing;
 using SmartDiagram.Core.Parsing.MySql;
 using SmartDiagram.Core.Parsing.Oracle;
 using SmartDiagram.Core.Parsing.PostgreSql;
@@ -150,5 +151,52 @@ public class ViewSupportTests
         Assert.Contains(oraDoc.Objects, o => o.Kind == "View" && o.Name == "HR.V_EMP_SYNC");
         Assert.Contains(oraDoc.Lineage!.Tables, t => t.TableName == "V_EMP_SYNC" && t.IsView);
         Assert.Contains(oraDoc.Lineage!.Tables, t => t.TableName == "hr_remote_depts" && t.Server == "ERP_DBLINK");
+    }
+
+    [Fact]
+    public void OracleClassicView_WithWrappedParensCommaFromAndOuterJoinPlus_ParsesAllTablesAndJoins()
+    {
+        const string sql = """
+            CREATE OR REPLACE VIEW V_ORDER_REPORT AS
+            (
+                SELECT DISTINCT
+                    a.id,
+                    DECODE(a.flag, 1, 'Y', 'N') AS flag_label,
+                    c.item_name,
+                    d.country_name
+                FROM
+                    ORD_HDR a,
+                    ORD_LINE b,
+                    schema1.ITEM_MSTR c,
+                    schema2.COUNTRY d
+                WHERE
+                    a.id = b.id
+                    AND b.item_id = c.id
+                    AND a.country = d.code(+)
+                    AND a.created_at >= SYSDATE - 365
+            );
+            """;
+
+        var registry = new SqlParserRegistry([new OraclePlSqlParser(), new TSqlScriptDomParser()]);
+        Assert.Equal("oracle", registry.DetectDialect(sql));
+
+        var doc = registry.Resolve("oracle")!.Parse(sql);
+        Assert.Empty(doc.Diagnostics);
+
+        var obj = Assert.Single(doc.Objects);
+        Assert.Equal("View", obj.Kind);
+        Assert.Equal("V_ORDER_REPORT", obj.Name);
+
+        var selectNode = Assert.Single(doc.Nodes, n => n.Kind == FlowNodeKind.Select);
+        Assert.Contains("LEFT JOIN (+) schema2.COUNTRY d", selectNode.Details!.Joins);
+        Assert.Contains(selectNode.Details.Joins, j => j.StartsWith("INNER JOIN (WHERE)", StringComparison.Ordinal));
+
+        Assert.NotNull(doc.Lineage);
+        var vw = Assert.Single(doc.Lineage!.Tables, t => t.TableName == "V_ORDER_REPORT" && t.IsView);
+        foreach (var srcName in new[] { "ORD_HDR", "ORD_LINE", "ITEM_MSTR", "COUNTRY" })
+        {
+            var src = Assert.Single(doc.Lineage.Tables, t => t.TableName == srcName);
+            Assert.Contains(doc.Lineage.Edges, e => e.SourceTableId == src.Id && e.TargetTableId == vw.Id);
+        }
     }
 }
