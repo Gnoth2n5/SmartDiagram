@@ -162,6 +162,23 @@ export function InspectorPanel() {
   if (selectedLineageEdge && lineage) {
     const src = lineage.tables.find((t) => t.id === selectedLineageEdge.sourceTableId);
     const dst = lineage.tables.find((t) => t.id === selectedLineageEdge.targetTableId);
+    const edgeKind = selectedLineageEdge.edgeKind ?? 'direct';
+    const headerTitle =
+      edgeKind === 'variableData'
+        ? `Variable Data Flow (${selectedLineageEdge.operation})`
+        : edgeKind === 'conditionGuard'
+          ? `Condition Guard (${selectedLineageEdge.operation})`
+          : `Data Flow (${selectedLineageEdge.operation})`;
+    const headerClass =
+      edgeKind === 'variableData'
+        ? 'text-[10px] font-bold uppercase tracking-wider text-purple-400'
+        : edgeKind === 'conditionGuard'
+          ? 'text-[10px] font-bold uppercase tracking-wider text-amber-400'
+          : 'text-[10px] font-bold uppercase tracking-wider text-emerald-400';
+    const relatedNodes = selectedLineageEdge.sourceNodeIds
+      .map((id) => document.nodes.find((n) => n.id === id))
+      .filter((n): n is NonNullable<typeof n> => Boolean(n));
+
     return (
       <aside
         data-testid="inspector-panel"
@@ -169,9 +186,7 @@ export function InspectorPanel() {
       >
         <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
-              Data Flow ({selectedLineageEdge.operation})
-            </div>
+            <div className={headerClass}>{headerTitle}</div>
             <div className="text-sm font-semibold text-slate-100 truncate">
               {src?.tableName} → {dst?.tableName}
             </div>
@@ -184,20 +199,72 @@ export function InspectorPanel() {
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="p-3.5 space-y-2 text-xs">
-          <div className="text-[11px] text-slate-400">Occurrences ({selectedLineageEdge.lineNumbers.length})</div>
-          <div className="flex flex-wrap gap-1.5">
-            {selectedLineageEdge.lineNumbers.map((line) => (
-              <button
-                key={line}
-                type="button"
-                onClick={() => requestJumpToLine(line, line)}
-                className="px-2 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 font-mono cursor-pointer"
-              >
-                L{line}
-              </button>
-            ))}
+        <div className="p-3.5 space-y-3 overflow-y-auto text-xs flex-1">
+          {selectedLineageEdge.viaVariables && selectedLineageEdge.viaVariables.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-slate-400">Via Variables</div>
+              <div className="flex flex-wrap gap-1.5">
+                {selectedLineageEdge.viaVariables.map((v) => (
+                  <span
+                    key={v}
+                    data-testid="inspector-via-var"
+                    className={[
+                      'px-2 py-0.5 rounded font-mono text-[11px] border',
+                      edgeKind === 'conditionGuard'
+                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                        : 'bg-purple-500/15 text-purple-300 border-purple-500/35',
+                    ].join(' ')}
+                  >
+                    {v}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-semibold text-slate-400">
+              Occurrences ({selectedLineageEdge.lineNumbers.length})
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {selectedLineageEdge.lineNumbers.map((line) => (
+                <button
+                  key={line}
+                  type="button"
+                  onClick={() => requestJumpToLine(line, line)}
+                  className="px-2 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 font-mono cursor-pointer"
+                >
+                  L{line}
+                </button>
+              ))}
+            </div>
           </div>
+
+          {relatedNodes.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-slate-400">
+                Related SQL Steps ({relatedNodes.length})
+              </div>
+              <div className="space-y-1">
+                {relatedNodes.map((n) => (
+                  <button
+                    key={n.id}
+                    type="button"
+                    onClick={() => requestJumpToLine(n.span.startLine, n.span.endLine)}
+                    className="w-full text-left px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 hover:border-cyan-500/40 flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <span className="truncate text-slate-200">
+                      <strong className="uppercase text-[10px] text-cyan-400 mr-1.5">{n.kind}</strong>
+                      {n.label}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-400 shrink-0">
+                      L{n.span.startLine}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </aside>
     );

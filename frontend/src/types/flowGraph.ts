@@ -189,6 +189,8 @@ export interface LineageTableNode {
   isView?: boolean;
 }
 
+export type LineageEdgeKind = 'direct' | 'variableData' | 'conditionGuard';
+
 export interface LineageEdge {
   id: string;
   sourceTableId: string;
@@ -197,6 +199,8 @@ export interface LineageEdge {
   stepCount: number;
   sourceNodeIds: string[];
   lineNumbers: number[];
+  edgeKind?: LineageEdgeKind;
+  viaVariables?: string[] | null;
 }
 
 export interface DataLineageGraph {

@@ -35,8 +35,15 @@ public sealed class OraclePlSqlParser : ISqlParser
 
         while (pos < tokens.Count && tokens[pos].Kind != SqlTokenKind.Eof)
         {
-            if (tokens[pos].Kind == SqlTokenKind.Semicolon || tokens[pos].IsSymbol("/"))
+            if (pendingAdHoc.Count == 0 && (tokens[pos].Kind == SqlTokenKind.Semicolon || IsStandaloneSlash(tokens, pos)))
             {
+                pos++;
+                continue;
+            }
+
+            if (IsStandaloneSlash(tokens, pos))
+            {
+                FlushAdHoc(engine, pendingAdHoc);
                 pos++;
                 continue;
             }
@@ -58,11 +65,68 @@ public sealed class OraclePlSqlParser : ISqlParser
                 }
             }
 
+            if (tokens[pos].IsKeyword("DECLARE") ||
+                (tokens[pos].IsKeyword("BEGIN") && !(pos + 1 < tokens.Count &&
+                    (tokens[pos + 1].IsKeyword("TRANSACTION") || tokens[pos + 1].IsKeyword("TRAN") ||
+                     tokens[pos + 1].IsKeyword("WORK") || tokens[pos + 1].Kind == SqlTokenKind.Semicolon))))
+            {
+                FlushAdHoc(engine, pendingAdHoc);
+                ParseAnonymousBlock(engine, tokens, ref pos);
+                continue;
+            }
+
             pendingAdHoc.Add(tokens[pos++]);
         }
 
         FlushAdHoc(engine, pendingAdHoc);
         return engine.FinalizeDocument(sw);
+    }
+
+    private static bool IsStandaloneSlash(List<SqlToken> tokens, int idx)
+    {
+        return tokens[idx].IsSymbol("/") &&
+               (idx == 0 || tokens[idx - 1].Line < tokens[idx].Line) &&
+               (idx + 1 >= tokens.Count || tokens[idx + 1].Kind == SqlTokenKind.Eof || tokens[idx + 1].Line > tokens[idx].Line);
+    }
+
+    private static void ParseAnonymousBlock(ProceduralFlowParserBase engine, List<SqlToken> tokens, ref int pos)
+    {
+        var startTok = tokens[pos];
+        var i = pos;
+        var bodyTokens = new List<SqlToken>();
+
+        if (tokens[i].IsKeyword("DECLARE"))
+        {
+            while (i < tokens.Count && !tokens[i].IsKeyword("BEGIN") && tokens[i].Kind != SqlTokenKind.Eof)
+            {
+                bodyTokens.Add(tokens[i++]);
+            }
+        }
+
+        var beginTokens = MySqlParser.ExtractBalancedBeginEnd(tokens, ref i);
+        bodyTokens.AddRange(beginTokens);
+
+        if (i < tokens.Count && tokens[i].Kind == SqlTokenKind.Semicolon)
+        {
+            i++;
+        }
+        if (i < tokens.Count && IsStandaloneSlash(tokens, i))
+        {
+            i++;
+        }
+
+        var endTok = i > 0 ? tokens[i - 1] : startTok;
+        pos = i;
+
+        engine.BuildObject(
+            "AnonymousBlock",
+            "PL/SQL Block",
+            triggerTable: null,
+            triggerEvents: null,
+            triggerTiming: null,
+            bodyTokens,
+            ProceduralFlowParserBase.SpanFromTokens(startTok, endTok),
+            inTriggerContext: false);
     }
 
     private static void FlushAdHoc(ProceduralFlowParserBase engine, List<SqlToken> pending)

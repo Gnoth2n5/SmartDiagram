@@ -1,8 +1,9 @@
+using System.Text.RegularExpressions;
 using SmartDiagram.Core.Models;
 
 namespace SmartDiagram.Core.Analysis;
 
-public static class DataLineageBuilder
+public static partial class DataLineageBuilder
 {
     private sealed class MutableCluster(string id, string name, LineageClusterKind kind)
     {
@@ -38,27 +39,48 @@ public static class DataLineageBuilder
         public int ReferenceCount { get; set; }
     }
 
-    private sealed class MutableEdge(string id, string sourceTableId, string targetTableId, TableOperation operation)
+    private sealed class MutableEdge(
+        string id,
+        string sourceTableId,
+        string targetTableId,
+        TableOperation operation,
+        LineageEdgeKind edgeKind)
     {
         public string Id { get; } = id;
         public string SourceTableId { get; } = sourceTableId;
         public string TargetTableId { get; } = targetTableId;
         public TableOperation Operation { get; } = operation;
+        public LineageEdgeKind EdgeKind { get; } = edgeKind;
         public List<string> SourceNodeIds { get; } = [];
         public SortedSet<int> LineNumbers { get; } = [];
+        public SortedSet<string> ViaVariables { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public void AddSourceNodeId(string nodeId)
+        {
+            if (!SourceNodeIds.Contains(nodeId, StringComparer.Ordinal))
+            {
+                SourceNodeIds.Add(nodeId);
+            }
+        }
     }
 
-    public static DataLineageGraph Build(IReadOnlyList<FlowNode> nodes)
+    private sealed record VariableSourceInfo(
+        IReadOnlyList<string> TableIds,
+        string SourceNodeId,
+        int LineNumber
+    );
+
+    private sealed class LineageAccumulator
     {
-        var clusters = new Dictionary<string, MutableCluster>(StringComparer.OrdinalIgnoreCase);
-        var tables = new Dictionary<string, MutableTable>(StringComparer.OrdinalIgnoreCase);
-        var edges = new Dictionary<string, MutableEdge>(StringComparer.OrdinalIgnoreCase);
+        private int _clusterSeq;
+        private int _tableSeq;
+        private int _edgeSeq;
 
-        var clusterSeq = 0;
-        var tableSeq = 0;
-        var edgeSeq = 0;
+        public Dictionary<string, MutableCluster> Clusters { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, MutableTable> Tables { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, MutableEdge> Edges { get; } = new(StringComparer.OrdinalIgnoreCase);
 
-        MutableCluster GetOrAddCluster(TableReference tbl)
+        public MutableCluster GetOrAddCluster(TableReference tbl)
         {
             string name;
             LineageClusterKind kind;
@@ -80,23 +102,23 @@ public static class DataLineageBuilder
             }
 
             var key = $"{kind}:{name}";
-            if (!clusters.TryGetValue(key, out var cluster))
+            if (!Clusters.TryGetValue(key, out var cluster))
             {
-                cluster = new MutableCluster($"cl_{++clusterSeq}", name, kind);
-                clusters[key] = cluster;
+                cluster = new MutableCluster($"cl_{++_clusterSeq}", name, kind);
+                Clusters[key] = cluster;
             }
 
             return cluster;
         }
 
-        MutableTable GetOrAddTable(TableReference tbl, bool recordOperation = true)
+        public MutableTable GetOrAddTable(TableReference tbl, bool recordOperation = true)
         {
             var cluster = GetOrAddCluster(tbl);
             var key = $"{cluster.Id}:{tbl.TableName}";
-            if (!tables.TryGetValue(key, out var entry))
+            if (!Tables.TryGetValue(key, out var entry))
             {
                 entry = new MutableTable(
-                    $"lt_{++tableSeq}",
+                    $"lt_{++_tableSeq}",
                     tbl.FullName,
                     tbl.TableName,
                     tbl.Server,
@@ -105,7 +127,7 @@ public static class DataLineageBuilder
                     cluster.Id,
                     tbl.IsTempTable,
                     tbl.IsVirtualTriggerTable);
-                tables[key] = entry;
+                Tables[key] = entry;
                 cluster.TableCount++;
             }
 
@@ -121,6 +143,121 @@ public static class DataLineageBuilder
             return entry;
         }
 
+        public MutableEdge GetOrAddEdge(
+            string sourceTableId,
+            string targetTableId,
+            TableOperation operation,
+            LineageEdgeKind edgeKind)
+        {
+            var key = edgeKind == LineageEdgeKind.Direct
+                ? $"{sourceTableId}->{targetTableId}:{operation}"
+                : $"{sourceTableId}->{targetTableId}:{operation}:{edgeKind}";
+
+            if (!Edges.TryGetValue(key, out var edge))
+            {
+                edge = new MutableEdge($"le_{++_edgeSeq}", sourceTableId, targetTableId, operation, edgeKind);
+                Edges[key] = edge;
+            }
+            return edge;
+        }
+
+        public bool HasEdge(string sourceTableId, string targetTableId, TableOperation operation, LineageEdgeKind edgeKind)
+        {
+            var key = edgeKind == LineageEdgeKind.Direct
+                ? $"{sourceTableId}->{targetTableId}:{operation}"
+                : $"{sourceTableId}->{targetTableId}:{operation}:{edgeKind}";
+            return Edges.ContainsKey(key);
+        }
+    }
+
+    private static readonly HashSet<string> NonVariableWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "BULK", "COLLECT", "STRICT", "FROM", "AS", "NULL", "DUAL", "ROWNUM", "RECORD", "TABLE"
+    };
+
+    [GeneratedRegex(@"\b(?:BULK\s+COLLECT\s+)?INTO\s+(?:STRICT\s+)?(?<vars>[a-zA-Z_@][a-zA-Z0-9_$,\s]*?)\s+\bFROM\b", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex SelectIntoVarsRegex();
+
+    [GeneratedRegex(@"(?<![a-zA-Z0-9_@])(?<var>@[a-zA-Z_][a-zA-Z0-9_]*)\s*(?:\+|-|\*|/)?=", RegexOptions.IgnoreCase)]
+    private static partial Regex TSqlSelectVarAssignRegex();
+
+    [GeneratedRegex(@"^\s*(?:SET\s+)?(?<lhs>@?[a-zA-Z_][a-zA-Z0-9_]*)\s*(?::=|=)\s*(?<rhs>.+)$", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex SetVarAssignRegex();
+
+    public static DataLineageGraph Build(
+        IReadOnlyList<FlowNode> nodes,
+        IReadOnlyList<FlowEdge>? flowEdges = null,
+        IReadOnlyList<FlowGroup>? groups = null)
+    {
+        var acc = new LineageAccumulator();
+        AccumulateDocument(acc, nodes, flowEdges, groups);
+        return BuildResult(acc);
+    }
+
+    public static DataLineageGraph BuildGlobal(IEnumerable<WorkspaceFileResult> files)
+    {
+        var acc = new LineageAccumulator();
+        foreach (var file in files)
+        {
+            AccumulateDocument(acc, file.Document.Nodes, file.Document.Edges, file.Document.Groups);
+        }
+        return BuildResult(acc);
+    }
+
+    private static void AccumulateDocument(
+        LineageAccumulator acc,
+        IReadOnlyList<FlowNode> nodes,
+        IReadOnlyList<FlowEdge>? flowEdges,
+        IReadOnlyList<FlowGroup>? groups)
+    {
+        // Build group -> condition node lookup scoped strictly to this document
+        var groupById = (groups ?? Array.Empty<FlowGroup>())
+            .ToDictionary(g => g.Id, StringComparer.Ordinal);
+        var nodeById = new Dictionary<string, FlowNode>(StringComparer.Ordinal);
+        foreach (var n in nodes)
+        {
+            nodeById.TryAdd(n.Id, n);
+        }
+
+        var groupConditions = new Dictionary<string, List<FlowNode>>(StringComparer.Ordinal);
+        if (flowEdges is not null)
+        {
+            foreach (var fe in flowEdges)
+            {
+                if (fe.Kind is not (FlowEdgeKind.TrueBranch or FlowEdgeKind.FalseBranch))
+                {
+                    continue;
+                }
+                if (!nodeById.TryGetValue(fe.Source, out var condNode) ||
+                    condNode.Kind is not (FlowNodeKind.IfCondition or FlowNodeKind.WhileCondition))
+                {
+                    continue;
+                }
+                if (!nodeById.TryGetValue(fe.Target, out var dstNode) ||
+                    string.IsNullOrEmpty(dstNode.ParentGroupId))
+                {
+                    continue;
+                }
+                if (!groupById.TryGetValue(dstNode.ParentGroupId, out var grp) ||
+                    grp.Kind is not (FlowGroupKind.IfTrue or FlowGroupKind.IfFalse or FlowGroupKind.WhileLoop))
+                {
+                    continue;
+                }
+
+                if (!groupConditions.TryGetValue(grp.Id, out var condList))
+                {
+                    condList = [];
+                    groupConditions[grp.Id] = condList;
+                }
+                if (!condList.Any(c => string.Equals(c.Id, condNode.Id, StringComparison.Ordinal)))
+                {
+                    condList.Add(condNode);
+                }
+            }
+        }
+
+        var varSources = new Dictionary<string, VariableSourceInfo>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var node in nodes)
         {
             if (node.Kind == FlowNodeKind.CommentedBlock)
@@ -131,16 +268,23 @@ public static class DataLineageBuilder
             var nonCteTables = node.Tables.Where(t => !t.IsCte && !string.IsNullOrWhiteSpace(t.TableName)).ToList();
             if (nonCteTables.Count == 0 && node.TargetTable is null)
             {
+                // Still propagate variable assignments in SET nodes that don't reference tables
+                if (node.Kind == FlowNodeKind.Set && varSources.Count > 0)
+                {
+                    TryPropagateSetAssignment(node, varSources);
+                }
                 continue;
             }
 
             var isViewBuildNode = node.Kind == FlowNodeKind.Select && node.TargetTable is { IsView: true };
 
             MutableTable? targetEntry = null;
-            if (node.TargetTable is { IsCte: false } targetRef &&
-                !string.IsNullOrWhiteSpace(targetRef.TableName))
+            TableReference? targetRef = null;
+            if (node.TargetTable is { IsCte: false } tr &&
+                !string.IsNullOrWhiteSpace(tr.TableName))
             {
-                targetEntry = GetOrAddTable(targetRef, recordOperation: !isViewBuildNode);
+                targetRef = tr;
+                targetEntry = acc.GetOrAddTable(tr, recordOperation: !isViewBuildNode);
             }
 
             var readFilterStatus = new Dictionary<string, bool>(StringComparer.Ordinal);
@@ -153,7 +297,15 @@ public static class DataLineageBuilder
                     continue;
                 }
 
-                var entry = GetOrAddTable(tbl);
+                // Avoid double-counting the target table when already recorded via node.TargetTable
+                if (targetRef is not null &&
+                    tbl.Operation == targetRef.Operation &&
+                    string.Equals(tbl.FullName, targetRef.FullName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var entry = acc.GetOrAddTable(tbl);
                 if (tbl.Operation == TableOperation.Read)
                 {
                     if (!readFilterStatus.TryGetValue(entry.Id, out var prevFilterOnly))
@@ -168,44 +320,228 @@ public static class DataLineageBuilder
                 }
             }
 
-            if (targetEntry is not null &&
-                (node.Kind is FlowNodeKind.Insert or FlowNodeKind.Update or FlowNodeKind.Delete or FlowNodeKind.Merge || isViewBuildNode))
+            // Track variable assignments from SELECT ... INTO var or T-SQL SELECT @var = ...
+            if (node.Kind == FlowNodeKind.Select && targetRef is null && readEntries.Count > 0)
             {
-                var targetOp = node.TargetTable!.Operation;
-                foreach (var srcEntry in readEntries)
+                var readIds = readEntries.Select(e => e.Id).Distinct(StringComparer.Ordinal).ToList();
+                foreach (var varName in ExtractAssignedSelectVariables(node.SqlSnippet))
                 {
-                    if (string.Equals(srcEntry.Id, targetEntry.Id, StringComparison.Ordinal))
+                    varSources[varName] = new VariableSourceInfo(readIds, node.Id, node.Span.StartLine);
+                }
+            }
+            else if (node.Kind == FlowNodeKind.Set && varSources.Count > 0)
+            {
+                TryPropagateSetAssignment(node, varSources);
+            }
+
+            var isDmlOrView = node.Kind is FlowNodeKind.Insert or FlowNodeKind.Update or FlowNodeKind.Delete or FlowNodeKind.Merge || isViewBuildNode;
+            if (targetEntry is null || !isDmlOrView)
+            {
+                continue;
+            }
+
+            var targetOp = targetRef!.Operation;
+            foreach (var srcEntry in readEntries)
+            {
+                if (string.Equals(srcEntry.Id, targetEntry.Id, StringComparison.Ordinal))
+                {
+                    if (!readFilterStatus[srcEntry.Id])
                     {
-                        if (!readFilterStatus[srcEntry.Id])
-                        {
-                            targetEntry.SelfOperations.Add(targetOp);
-                        }
+                        targetEntry.SelfOperations.Add(targetOp);
+                    }
+                    continue;
+                }
+
+                var edge = acc.GetOrAddEdge(srcEntry.Id, targetEntry.Id, targetOp, LineageEdgeKind.Direct);
+                edge.AddSourceNodeId(node.Id);
+                edge.LineNumbers.Add(node.Span.StartLine);
+            }
+
+            // Indirect Lineage (only for DML nodes with tracked upstream variables)
+            if (varSources.Count == 0 || isViewBuildNode)
+            {
+                continue;
+            }
+
+            // 1. VariableData: DML directly references a tracked variable in SET/VALUES/WHERE
+            foreach (var (varName, srcInfo) in varSources)
+            {
+                if (!ContainsVariable(node.SqlSnippet, varName))
+                {
+                    continue;
+                }
+
+                foreach (var srcId in srcInfo.TableIds)
+                {
+                    if (string.Equals(srcId, targetEntry.Id, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                    if (acc.HasEdge(srcId, targetEntry.Id, targetOp, LineageEdgeKind.Direct))
+                    {
                         continue;
                     }
 
-                    var edgeKey = $"{srcEntry.Id}->{targetEntry.Id}:{targetOp}";
-                    if (!edges.TryGetValue(edgeKey, out var edge))
+                    var edge = acc.GetOrAddEdge(srcId, targetEntry.Id, targetOp, LineageEdgeKind.VariableData);
+                    edge.ViaVariables.Add(varName);
+                    edge.AddSourceNodeId(srcInfo.SourceNodeId);
+                    edge.AddSourceNodeId(node.Id);
+                    edge.LineNumbers.Add(node.Span.StartLine);
+                }
+            }
+
+            // 2. ConditionGuard: DML is guarded by ancestor IF/WHILE condition referencing tracked variable(s)
+            if (!string.IsNullOrEmpty(node.ParentGroupId))
+            {
+                var visitedGroups = new HashSet<string>(StringComparer.Ordinal);
+                var currentGroupId = node.ParentGroupId;
+                while (!string.IsNullOrEmpty(currentGroupId) && visitedGroups.Add(currentGroupId))
+                {
+                    if (groupConditions.TryGetValue(currentGroupId, out var condNodes))
                     {
-                        edge = new MutableEdge($"le_{++edgeSeq}", srcEntry.Id, targetEntry.Id, targetOp);
-                        edges[edgeKey] = edge;
+                        foreach (var condNode in condNodes)
+                        {
+                            var condText = condNode.Details?.ConditionSummary ?? condNode.SqlSnippet;
+                            if (string.IsNullOrWhiteSpace(condText))
+                            {
+                                continue;
+                            }
+
+                            foreach (var (varName, srcInfo) in varSources)
+                            {
+                                if (!ContainsVariable(condText, varName))
+                                {
+                                    continue;
+                                }
+
+                                foreach (var srcId in srcInfo.TableIds)
+                                {
+                                    if (string.Equals(srcId, targetEntry.Id, StringComparison.Ordinal))
+                                    {
+                                        continue;
+                                    }
+                                    if (acc.HasEdge(srcId, targetEntry.Id, targetOp, LineageEdgeKind.Direct) ||
+                                        acc.HasEdge(srcId, targetEntry.Id, targetOp, LineageEdgeKind.VariableData))
+                                    {
+                                        continue;
+                                    }
+
+                                    var edge = acc.GetOrAddEdge(srcId, targetEntry.Id, targetOp, LineageEdgeKind.ConditionGuard);
+                                    edge.ViaVariables.Add(varName);
+                                    edge.AddSourceNodeId(srcInfo.SourceNodeId);
+                                    edge.AddSourceNodeId(condNode.Id);
+                                    edge.AddSourceNodeId(node.Id);
+                                    edge.LineNumbers.Add(node.Span.StartLine);
+                                }
+                            }
+                        }
                     }
 
-                    if (!edge.SourceNodeIds.Contains(node.Id))
-                    {
-                        edge.SourceNodeIds.Add(node.Id);
-                    }
-                    edge.LineNumbers.Add(node.Span.StartLine);
+                    currentGroupId = groupById.TryGetValue(currentGroupId, out var grp)
+                        ? grp.ParentGroupId
+                        : null;
+                }
+            }
+        }
+    }
+
+    private static List<string> ExtractAssignedSelectVariables(string sqlSnippet)
+    {
+        var result = new List<string>();
+        if (string.IsNullOrWhiteSpace(sqlSnippet))
+        {
+            return result;
+        }
+
+        // Oracle / PG / MySQL: SELECT ... [BULK COLLECT] INTO [STRICT] var1, var2 FROM ...
+        var intoMatch = SelectIntoVarsRegex().Match(sqlSnippet);
+        if (intoMatch.Success)
+        {
+            var rawVars = intoMatch.Groups["vars"].Value;
+            foreach (var part in rawVars.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (!part.Any(char.IsWhiteSpace) && !part.Contains('(') && !NonVariableWords.Contains(part))
+                {
+                    result.Add(part);
                 }
             }
         }
 
+        // T-SQL: SELECT @var = expr, @var2 = expr FROM ...
+        var fromIdx = Regex.Match(sqlSnippet, @"\bFROM\b", RegexOptions.IgnoreCase).Index;
+        var selectHeader = fromIdx > 0 ? sqlSnippet[..fromIdx] : sqlSnippet;
+        foreach (Match m in TSqlSelectVarAssignRegex().Matches(selectHeader))
+        {
+            var varName = m.Groups["var"].Value;
+            if (!string.IsNullOrWhiteSpace(varName) && !result.Contains(varName, StringComparer.OrdinalIgnoreCase))
+            {
+                result.Add(varName);
+            }
+        }
+
+        return result;
+    }
+
+    private static void TryPropagateSetAssignment(FlowNode setNode, Dictionary<string, VariableSourceInfo> varSources)
+    {
+        if (string.IsNullOrWhiteSpace(setNode.SqlSnippet))
+        {
+            return;
+        }
+
+        var match = SetVarAssignRegex().Match(setNode.SqlSnippet);
+        if (!match.Success)
+        {
+            return;
+        }
+
+        var lhs = match.Groups["lhs"].Value.Trim();
+        var rhs = match.Groups["rhs"].Value;
+        if (string.IsNullOrWhiteSpace(lhs) || string.IsNullOrWhiteSpace(rhs))
+        {
+            return;
+        }
+
+        var propagatedIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (varName, srcInfo) in varSources)
+        {
+            if (ContainsVariable(rhs, varName))
+            {
+                foreach (var id in srcInfo.TableIds)
+                {
+                    propagatedIds.Add(id);
+                }
+            }
+        }
+
+        if (propagatedIds.Count > 0)
+        {
+            varSources[lhs] = new VariableSourceInfo(propagatedIds.ToList(), setNode.Id, setNode.Span.StartLine);
+        }
+    }
+
+    private static bool ContainsVariable(string text, string varName)
+    {
+        if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(varName))
+        {
+            return false;
+        }
+
+        var pattern = varName.StartsWith('@')
+            ? $@"(?<![a-zA-Z0-9_@]){Regex.Escape(varName)}(?![a-zA-Z0-9_])"
+            : $@"(?<![a-zA-Z0-9_$.@]){Regex.Escape(varName)}(?![a-zA-Z0-9_$])";
+        return Regex.IsMatch(text, pattern, RegexOptions.IgnoreCase);
+    }
+
+    private static DataLineageGraph BuildResult(LineageAccumulator acc)
+    {
         return new DataLineageGraph(
-            Clusters: clusters.Values
+            Clusters: acc.Clusters.Values
                 .OrderBy(c => c.Kind)
                 .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
                 .Select(c => new LineageCluster(c.Id, c.Name, c.Kind, c.TableCount))
                 .ToList(),
-            Tables: tables.Values
+            Tables: acc.Tables.Values
                 .Select(t => new LineageTableNode(
                     t.Id,
                     t.FullName,
@@ -221,22 +557,18 @@ public static class DataLineageBuilder
                     t.SelfOperations.OrderBy(o => o).ToList(),
                     t.IsView))
                 .ToList(),
-            Edges: edges.Values
+            Edges: acc.Edges.Values
                 .Select(e => new LineageEdge(
                     e.Id,
                     e.SourceTableId,
                     e.TargetTableId,
                     e.Operation,
-                    e.SourceNodeIds.Count,
+                    e.EdgeKind == LineageEdgeKind.Direct ? e.SourceNodeIds.Count : e.LineNumbers.Count,
                     e.SourceNodeIds,
-                    e.LineNumbers.ToList()))
+                    e.LineNumbers.ToList(),
+                    e.EdgeKind,
+                    e.ViaVariables.Count > 0 ? e.ViaVariables.ToList() : null))
                 .ToList()
         );
-    }
-
-    public static DataLineageGraph BuildGlobal(IEnumerable<WorkspaceFileResult> files)
-    {
-        var allNodes = files.SelectMany(f => f.Document.Nodes).ToList();
-        return Build(allNodes);
     }
 }

@@ -34,7 +34,7 @@ public sealed class PostgreSqlParser : ISqlParser
 
         while (pos < tokens.Count && tokens[pos].Kind != SqlTokenKind.Eof)
         {
-            if (tokens[pos].Kind == SqlTokenKind.Semicolon)
+            if (pendingAdHoc.Count == 0 && tokens[pos].Kind == SqlTokenKind.Semicolon)
             {
                 pos++;
                 continue;

@@ -52,6 +52,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     expandedLinkIds,
     breadcrumbStack,
     filters,
+    showIndirectLineage,
     collapsedGroupIds,
     focusedEntity,
     selectedNodeId,
@@ -68,6 +69,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     selectJoinTable,
     selectJoinEdge,
     navigateBreadcrumb,
+    toggleIndirectLineage,
   } = useDiagramStore();
 
   const { fitView } = useReactFlow();
@@ -85,6 +87,11 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     if (!document) return workspaceResult?.globalLineage ?? null;
     return document.lineage ?? workspaceResult?.globalLineage ?? null;
   }, [document, workspaceResult]);
+
+  const indirectEdgeCount = useMemo(
+    () => activeLineage?.edges.filter((e) => e.edgeKind && e.edgeKind !== 'direct').length ?? 0,
+    [activeLineage]
+  );
 
   const linksByNodeId = useMemo(() => {
     const map = new Map<string, CrossObjectLink[]>();
@@ -114,7 +121,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
         return;
       }
 
-      void layoutLineageGraph(activeLineage, selectedLineageTableId)
+      void layoutLineageGraph(activeLineage, selectedLineageTableId, showIndirectLineage)
         .then(({ nodes, edges }) => {
           if (cancelled) return;
           setRfNodes(nodes as Node<AnyNodeData>[]);
@@ -220,6 +227,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     viewMode,
     activeLineage,
     selectedLineageTableId,
+    showIndirectLineage,
     selectedJoinTableId,
     selectedJoinEdge,
     filtered,
@@ -400,6 +408,23 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
               <span className="text-emerald-300">I Insert</span>
               <span className="text-sky-300">U Update</span>
               <span className="text-rose-300">D Delete</span>
+              {indirectEdgeCount > 0 && (
+                <button
+                  type="button"
+                  data-testid="toggle-indirect-lineage"
+                  aria-pressed={showIndirectLineage}
+                  onClick={toggleIndirectLineage}
+                  title="Toggle variable & condition-guard indirect edges"
+                  className={[
+                    'px-2 py-0.5 rounded border text-[10px] font-semibold cursor-pointer transition-colors',
+                    showIndirectLineage
+                      ? 'bg-amber-500/20 text-amber-200 border-amber-500/50 hover:bg-amber-500/30'
+                      : 'bg-slate-950 text-slate-500 border-slate-700 hover:text-slate-300',
+                  ].join(' ')}
+                >
+                  ┄┄ Indirect ({indirectEdgeCount})
+                </button>
+              )}
             </div>
           ) : (
             <div className="px-2.5 py-1 rounded-md bg-slate-900/90 border border-slate-800 text-[11px] text-slate-300 flex items-center gap-3 shadow">

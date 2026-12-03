@@ -30,6 +30,13 @@ public sealed record LineageTableNode(
     bool IsView = false
 );
 
+public enum LineageEdgeKind
+{
+    Direct,
+    VariableData,
+    ConditionGuard
+}
+
 public sealed record LineageEdge(
     string Id,
     string SourceTableId,
@@ -37,7 +44,9 @@ public sealed record LineageEdge(
     TableOperation Operation,
     int StepCount,
     IReadOnlyList<string> SourceNodeIds,
-    IReadOnlyList<int> LineNumbers
+    IReadOnlyList<int> LineNumbers,
+    LineageEdgeKind EdgeKind = LineageEdgeKind.Direct,
+    IReadOnlyList<string>? ViaVariables = null
 );
 
 public sealed record DataLineageGraph(

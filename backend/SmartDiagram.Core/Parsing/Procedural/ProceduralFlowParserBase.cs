@@ -53,7 +53,7 @@ internal sealed class ProceduralFlowParserBase
     {
         sw.Stop();
         var tableSummaries = BuildTableSummaries();
-        var lineage = DataLineageBuilder.Build(_nodes);
+        var lineage = DataLineageBuilder.Build(_nodes, _edges, _groups);
         var joinGraph = JoinGraphBuilder.Build(_nodes);
         var totalLines = string.IsNullOrEmpty(_rawSql) ? 0 : _rawSql.Count(c => c == '\n') + 1;
 
@@ -122,9 +122,16 @@ internal sealed class ProceduralFlowParserBase
             {
                 "Procedure" => "Stored Procedure",
                 "Function" => "SQL Function",
+                "AnonymousBlock" => "Anonymous Block",
                 _ => null
             };
-            startId = AddTerminalNode(FlowNodeKind.Start, $"{(objectKind == "Function" ? "FN" : "PROC")} {objectName}", subtitle, objectSpan);
+            var startLabel = objectKind switch
+            {
+                "Function" => $"FN {objectName}",
+                "AnonymousBlock" => objectName,
+                _ => $"PROC {objectName}"
+            };
+            startId = AddTerminalNode(FlowNodeKind.Start, startLabel, subtitle, objectSpan);
         }
 
         var endId = $"n_{++_nodeSeq}";
@@ -137,7 +144,8 @@ internal sealed class ProceduralFlowParserBase
             WireExits(body.Exits, endId);
         }
 
-        AddEndNodeWithId(endId, $"End {objectKind}", new SourceSpan(objectSpan.EndLine, 1, objectSpan.EndLine, 1, objectSpan.StartOffset + objectSpan.Length, 0));
+        var endLabel = objectKind == "AnonymousBlock" ? "End Block" : $"End {objectKind}";
+        AddEndNodeWithId(endId, endLabel, new SourceSpan(objectSpan.EndLine, 1, objectSpan.EndLine, 1, objectSpan.StartOffset + objectSpan.Length, 0));
     }
 
     public void BuildView(string viewName, IReadOnlyList<SqlToken> queryTokens, SourceSpan objectSpan)
@@ -1365,7 +1373,7 @@ internal sealed class ProceduralFlowParserBase
 
     private static bool IsBlockDeclareSection(IReadOnlyList<SqlToken> tokens, int pos)
     {
-        for (var i = pos + 1; i < Math.Min(tokens.Count, pos + 120); i++)
+        for (var i = pos + 1; i < Math.Min(tokens.Count, pos + 1000); i++)
         {
             if (tokens[i].IsKeyword("HANDLER") || tokens[i].IsKeyword("IF") ||
                 tokens[i].IsKeyword("INSERT") || tokens[i].IsKeyword("UPDATE") ||

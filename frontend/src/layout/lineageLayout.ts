@@ -40,17 +40,26 @@ function opEdgeStyle(op: TableOperation): { stroke: string; label: string } {
 
 export async function layoutLineageGraph(
   lineage: DataLineageGraph,
-  selectedTableId: string | null
+  selectedTableId: string | null,
+  showIndirectLineage = true
 ): Promise<{ nodes: Node<LineageNodeData>[]; edges: Edge[] }> {
   if (lineage.tables.length === 0) {
     return { nodes: [], edges: [] };
   }
 
+  const visibleEdges = showIndirectLineage
+    ? lineage.edges
+    : lineage.edges.filter((e) => !e.edgeKind || e.edgeKind === 'direct');
+  const hasIndirect = visibleEdges.some((e) => e.edgeKind && e.edgeKind !== 'direct');
+  const hasBidirectional = visibleEdges.some((e) =>
+    visibleEdges.some((o) => o.sourceTableId === e.targetTableId && o.targetTableId === e.sourceTableId)
+  );
+
   // Compute connected neighborhood when a table is selected
   const connectedIds = new Set<string>();
   if (selectedTableId) {
     connectedIds.add(selectedTableId);
-    for (const e of lineage.edges) {
+    for (const e of visibleEdges) {
       if (e.sourceTableId === selectedTableId || e.targetTableId === selectedTableId) {
         connectedIds.add(e.sourceTableId);
         connectedIds.add(e.targetTableId);
@@ -67,10 +76,12 @@ export async function layoutLineageGraph(
       id: cl.id,
       children: [],
       layoutOptions: {
-        'elk.padding': '[top=46,left=20,bottom=20,right=20]',
+        'elk.padding': hasBidirectional
+          ? '[top=46,left=20,bottom=60,right=20]'
+          : '[top=46,left=20,bottom=20,right=20]',
         'elk.algorithm': 'layered',
         'elk.direction': 'RIGHT',
-        'elk.layered.spacing.nodeNodeBetweenLayers': '125',
+        'elk.layered.spacing.nodeNodeBetweenLayers': hasIndirect ? '160' : '125',
         'elk.spacing.nodeNode': '28',
       },
     });
@@ -89,7 +100,7 @@ export async function layoutLineageGraph(
   }
 
   const validTableIds = new Set(lineage.tables.map((t) => t.id));
-  const elkEdges: ElkExtendedEdge[] = lineage.edges
+  const elkEdges: ElkExtendedEdge[] = visibleEdges
     .filter((e) => validTableIds.has(e.sourceTableId) && validTableIds.has(e.targetTableId))
     .map((e) => ({
       id: e.id,
@@ -104,7 +115,7 @@ export async function layoutLineageGraph(
       'elk.direction': 'RIGHT',
       'elk.hierarchyHandling': 'INCLUDE_CHILDREN',
       'elk.edgeRouting': 'ORTHOGONAL',
-      'elk.layered.spacing.nodeNodeBetweenLayers': '130',
+      'elk.layered.spacing.nodeNodeBetweenLayers': hasIndirect ? '155' : '130',
       'elk.spacing.nodeNode': '40',
     },
     children: Array.from(clusterMap.values()).filter((c) => (c.children?.length ?? 0) > 0),
@@ -114,8 +125,10 @@ export async function layoutLineageGraph(
   const laidOut = await elk.layout(rootGraph);
 
   const rfNodes: Node<LineageNodeData>[] = [];
+  const absXMap = new Map<string, number>();
 
-  const visit = (item: ElkNode, parentId?: string) => {
+  const visit = (item: ElkNode, parentId?: string, offsetX = 0) => {
+    const absX = offsetX + (item.x ?? 0);
     const cl = clusterLookup.get(item.id);
     if (cl) {
       rfNodes.push({
@@ -135,6 +148,7 @@ export async function layoutLineageGraph(
     } else {
       const tbl = tableLookup.get(item.id);
       if (tbl) {
+        absXMap.set(tbl.id, absX);
         const hasSelection = selectedTableId !== null;
         const isFocused = hasSelection && connectedIds.has(tbl.id);
         const isDimmed = hasSelection && !connectedIds.has(tbl.id);
@@ -162,18 +176,18 @@ export async function layoutLineageGraph(
 
     if (item.children) {
       for (const ch of item.children) {
-        visit(ch, item.id === 'lineage-root' ? undefined : item.id);
+        visit(ch, item.id === 'lineage-root' ? undefined : item.id, absX);
       }
     }
   };
 
   if (laidOut.children) {
     for (const ch of laidOut.children) {
-      visit(ch, undefined);
+      visit(ch, undefined, 0);
     }
   }
 
-  const rfEdges: Edge[] = lineage.edges
+  const rfEdges: Edge[] = visibleEdges
     .filter((e) => validTableIds.has(e.sourceTableId) && validTableIds.has(e.targetTableId))
     .map((e: LineageEdge) => {
       const targetIsView = Boolean(tableLookup.get(e.targetTableId)?.isView);
@@ -181,6 +195,21 @@ export async function layoutLineageGraph(
         targetIsView && e.operation === 'read'
           ? { stroke: '#06b6d4', label: 'VIEW' }
           : opEdgeStyle(e.operation);
+      const edgeKind = e.edgeKind ?? 'direct';
+      const isVariableData = edgeKind === 'variableData';
+      const isConditionGuard = edgeKind === 'conditionGuard';
+      const varsHint =
+        e.viaVariables && e.viaVariables.length > 0
+          ? `${e.viaVariables.slice(0, 2).join(', ')}${e.viaVariables.length > 2 ? '…' : ''}`
+          : '';
+      const stroke = isVariableData ? '#a855f7' : isConditionGuard ? '#f59e0b' : st.stroke;
+      const strokeDasharray = isVariableData ? '6 3' : isConditionGuard ? '4 4' : undefined;
+      const labelPrefix = isVariableData
+        ? `${varsHint ? `VIA ${varsHint}` : 'VAR'} → ${st.label}`
+        : isConditionGuard
+          ? `${varsHint ? `IF ${varsHint}` : 'IF'} → ${st.label}`
+          : st.label;
+
       const isRelated =
         !selectedTableId ||
         e.sourceTableId === selectedTableId ||
@@ -189,18 +218,31 @@ export async function layoutLineageGraph(
         e.lineNumbers.length > 0
           ? ` (${e.lineNumbers.slice(0, 2).map((l) => `L${l}`).join(',')}${e.lineNumbers.length > 2 ? '…' : ''})`
           : '';
+      const isBackwardReverse =
+        visibleEdges.some(
+          (o) => o.sourceTableId === e.targetTableId && o.targetTableId === e.sourceTableId
+        ) && (absXMap.get(e.sourceTableId) ?? 0) > (absXMap.get(e.targetTableId) ?? 0);
+
       return {
         id: e.id,
         source: e.sourceTableId,
         target: e.targetTableId,
+        ...(isBackwardReverse
+          ? {
+              sourceHandle: 'bottom-src',
+              targetHandle: 'bottom-tgt',
+              pathOptions: { offset: 28, borderRadius: 12 },
+            }
+          : {}),
         type: 'smoothstep',
         animated: isRelated && selectedTableId !== null,
-        label: `${st.label}${lineHint}`,
+        label: `${labelPrefix}${lineHint}`,
         data: { lineageEdge: e },
         style: {
-          stroke: st.stroke,
+          stroke,
           strokeWidth: isRelated ? 2 : 1.2,
           opacity: isRelated ? 1 : 0.18,
+          ...(strokeDasharray ? { strokeDasharray } : {}),
         },
         labelStyle: {
           fill: '#e2e8f0',
@@ -216,7 +258,7 @@ export async function layoutLineageGraph(
         labelBgBorderRadius: 4,
         markerEnd: {
           type: MarkerType.ArrowClosed,
-          color: st.stroke,
+          color: stroke,
           width: 15,
           height: 15,
         },

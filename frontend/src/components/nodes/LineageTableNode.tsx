@@ -86,6 +86,8 @@ export function LineageTableNode({ data, selected }: NodeProps) {
       </div>
 
       <Handle type="source" position={Position.Right} className="!w-2 !h-2 !bg-slate-400 !border-slate-900" />
+      <Handle id="bottom-src" type="source" position={Position.Bottom} className="!w-1.5 !h-1.5 !opacity-0 !pointer-events-none" />
+      <Handle id="bottom-tgt" type="target" position={Position.Bottom} className="!w-1.5 !h-1.5 !opacity-0 !pointer-events-none" />
     </div>
   );
 }

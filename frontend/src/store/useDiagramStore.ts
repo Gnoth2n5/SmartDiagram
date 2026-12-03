@@ -71,6 +71,7 @@ interface DiagramState {
   isLoading: boolean;
   error: string | null;
   filters: NoiseFilters;
+  showIndirectLineage: boolean;
   collapsedGroupIds: string[];
   selectedNodeId: string | null;
   selectedGroupId: string | null;
@@ -101,6 +102,7 @@ interface DiagramState {
   navigateBreadcrumb: (index: number) => void;
 
   toggleFilter: (key: keyof NoiseFilters) => void;
+  toggleIndirectLineage: () => void;
   toggleGroupCollapse: (groupId: string) => void;
   collapseAllGroups: () => void;
   expandAllGroups: () => void;
@@ -137,6 +139,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
     showDeclare: true,
     showCommentedBlocks: false,
   },
+  showIndirectLineage: true,
   collapsedGroupIds: [],
   selectedNodeId: null,
   selectedGroupId: null,
@@ -415,6 +418,10 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
         [key]: !state.filters[key],
       },
     }));
+  },
+
+  toggleIndirectLineage: () => {
+    set((state) => ({ showIndirectLineage: !state.showIndirectLineage }));
   },
 
   toggleGroupCollapse: (groupId) => {

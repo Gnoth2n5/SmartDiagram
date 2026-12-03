@@ -25,6 +25,11 @@ public class ApiEndpointTests(WebApplicationFactory<Program> factory) : IClassFi
             {
                 return File.ReadAllText(candidate);
             }
+            var movedCandidate = Path.Combine(dir.FullName, "SQL-Test", "t-sql_procedure.sql");
+            if (File.Exists(movedCandidate))
+            {
+                return File.ReadAllText(movedCandidate);
+            }
             dir = dir.Parent;
         }
 

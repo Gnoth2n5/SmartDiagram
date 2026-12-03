@@ -55,7 +55,7 @@ internal sealed class TSqlFlowGraphBuilder
         }
 
         var tableSummaries = BuildTableSummaries();
-        var lineage = DataLineageBuilder.Build(_nodes);
+        var lineage = DataLineageBuilder.Build(_nodes, _edges, _groups);
         var joinGraph = JoinGraphBuilder.Build(_nodes);
         var totalLines = string.IsNullOrEmpty(_sql) ? 0 : _sql.Count(c => c == '\n') + 1;
 
