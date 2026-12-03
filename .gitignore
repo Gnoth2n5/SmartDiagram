@@ -22,7 +22,4 @@ publish-iis/
 .DS_Store
 *.log
 .env.local
-procedure.sql
-oracle_view.sql
-
-oracle_view.sql
+SQL-Test/
