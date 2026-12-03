@@ -1,5 +1,5 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { ArrowUpRight, ChevronDown, ChevronRight, Zap } from 'lucide-react';
+import { ArrowUpRight, ChevronDown, ChevronRight, Eye, Zap } from 'lucide-react';
 import type { FlowNodeKind } from '../../types/flowGraph';
 import type { DiagramNodeData } from '../../layout/elkLayout';
 import { useDiagramStore } from '../../store/useDiagramStore';
@@ -100,6 +100,7 @@ export function StatementNode({ data, selected }: NodeProps) {
           {links.slice(0, 1).map((lnk) => {
             const isExpanded = expandedLinkIds.includes(lnk.linkId);
             const isTrig = lnk.kind === 'triggerFire';
+            const isView = lnk.kind === 'viewRef';
             return (
               <div
                 key={lnk.linkId}
@@ -110,13 +111,20 @@ export function StatementNode({ data, selected }: NodeProps) {
                     'px-1.5 py-0.5 rounded font-medium truncate flex items-center gap-1',
                     isTrig
                       ? 'bg-fuchsia-500/20 text-fuchsia-300 border border-fuchsia-500/30'
-                      : 'bg-violet-500/20 text-violet-300 border border-violet-500/30',
+                      : isView
+                        ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
+                        : 'bg-violet-500/20 text-violet-300 border border-violet-500/30',
                   ].join(' ')}
                   title={lnk.targetObjectName}
                 >
                   {isTrig && <Zap className="w-2.5 h-2.5 shrink-0" />}
+                  {isView && <Eye className="w-2.5 h-2.5 shrink-0" />}
                   <span className="truncate">
-                    {isTrig ? `Trigger: ${lnk.targetObjectName}` : 'Linked Proc'}
+                    {isTrig
+                      ? `Trigger: ${lnk.targetObjectName}`
+                      : isView
+                        ? `View: ${lnk.targetObjectName}`
+                        : 'Linked Proc'}
                     {links.length > 1 ? ` (+${links.length - 1})` : ''}
                   </span>
                 </span>

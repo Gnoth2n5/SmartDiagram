@@ -38,5 +38,6 @@ public sealed record FlowGraphDocument(
     IReadOnlyList<CommentedBlockInfo> CommentedBlocks,
     IReadOnlyList<DiagnosticItem> Diagnostics,
     ParseMetrics Metrics,
-    DataLineageGraph? Lineage = null
+    DataLineageGraph? Lineage = null,
+    JoinGraph? JoinGraph = null
 );

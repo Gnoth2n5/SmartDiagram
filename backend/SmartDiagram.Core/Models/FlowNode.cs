@@ -33,7 +33,8 @@ public sealed record NodeDetails(
     string? ExecTarget,
     bool IsDynamicSql,
     string? TriggerTable,
-    IReadOnlyList<string>? TriggerEvents
+    IReadOnlyList<string>? TriggerEvents,
+    IReadOnlyList<ExtractedJoinRelation>? JoinRelations = null
 );
 
 public sealed record FlowNode(

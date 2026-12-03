@@ -70,8 +70,8 @@ export async function layoutLineageGraph(
         'elk.padding': '[top=46,left=20,bottom=20,right=20]',
         'elk.algorithm': 'layered',
         'elk.direction': 'RIGHT',
-        'elk.layered.spacing.nodeNodeBetweenLayers': '48',
-        'elk.spacing.nodeNode': '20',
+        'elk.layered.spacing.nodeNodeBetweenLayers': '125',
+        'elk.spacing.nodeNode': '28',
       },
     });
   }
@@ -104,8 +104,8 @@ export async function layoutLineageGraph(
       'elk.direction': 'RIGHT',
       'elk.hierarchyHandling': 'INCLUDE_CHILDREN',
       'elk.edgeRouting': 'ORTHOGONAL',
-      'elk.layered.spacing.nodeNodeBetweenLayers': '90',
-      'elk.spacing.nodeNode': '36',
+      'elk.layered.spacing.nodeNodeBetweenLayers': '130',
+      'elk.spacing.nodeNode': '40',
     },
     children: Array.from(clusterMap.values()).filter((c) => (c.children?.length ?? 0) > 0),
     edges: elkEdges,
@@ -176,7 +176,11 @@ export async function layoutLineageGraph(
   const rfEdges: Edge[] = lineage.edges
     .filter((e) => validTableIds.has(e.sourceTableId) && validTableIds.has(e.targetTableId))
     .map((e: LineageEdge) => {
-      const st = opEdgeStyle(e.operation);
+      const targetIsView = Boolean(tableLookup.get(e.targetTableId)?.isView);
+      const st =
+        targetIsView && e.operation === 'read'
+          ? { stroke: '#06b6d4', label: 'VIEW' }
+          : opEdgeStyle(e.operation);
       const isRelated =
         !selectedTableId ||
         e.sourceTableId === selectedTableId ||

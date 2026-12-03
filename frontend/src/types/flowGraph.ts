@@ -20,6 +20,8 @@ export interface TableReference {
   isTempTable: boolean;
   isCte: boolean;
   isVirtualTriggerTable: boolean;
+  isFilterOnly?: boolean;
+  isView?: boolean;
 }
 
 export interface TableSummary {
@@ -113,7 +115,8 @@ export type FlowGroupKind =
   | 'tryBlock'
   | 'catchBlock'
   | 'expandedExec'
-  | 'expandedTrigger';
+  | 'expandedTrigger'
+  | 'expandedView';
 
 export interface FlowGroup {
   id: string;
@@ -183,6 +186,7 @@ export interface LineageTableNode {
   isTempTable: boolean;
   isVirtualTriggerTable: boolean;
   selfOperations?: TableOperation[];
+  isView?: boolean;
 }
 
 export interface LineageEdge {
@@ -201,6 +205,41 @@ export interface DataLineageGraph {
   edges: LineageEdge[];
 }
 
+export type JoinEdgeKind = 'inner' | 'left' | 'right' | 'full' | 'cross';
+
+export interface JoinColumnPair {
+  leftColumn: string;
+  rightColumn: string;
+  line: number;
+}
+
+export interface JoinTableNode {
+  id: string;
+  fullName: string;
+  tableName: string;
+  server: string | null;
+  database: string | null;
+  schema: string | null;
+  aliases: string[];
+  joinColumns: string[];
+  isView: boolean;
+}
+
+export interface JoinGraphEdge {
+  id: string;
+  sourceTableId: string;
+  targetTableId: string;
+  joinKind: JoinEdgeKind;
+  isOracleOuterPlus: boolean;
+  columnPairs: JoinColumnPair[];
+  lineNumbers: number[];
+}
+
+export interface JoinGraph {
+  tables: JoinTableNode[];
+  edges: JoinGraphEdge[];
+}
+
 export interface FlowGraphDocument {
   dialect: string;
   objects: SqlObjectSummary[];
@@ -212,6 +251,7 @@ export interface FlowGraphDocument {
   diagnostics: DiagnosticItem[];
   metrics: ParseMetrics;
   lineage: DataLineageGraph | null;
+  joinGraph?: JoinGraph | null;
 }
 
 export interface SqlDialectDescriptor {
@@ -220,7 +260,7 @@ export interface SqlDialectDescriptor {
   available: boolean;
 }
 
-export type CrossObjectLinkKind = 'execCall' | 'triggerFire';
+export type CrossObjectLinkKind = 'execCall' | 'triggerFire' | 'viewRef';
 
 export interface WorkspaceFileInput {
   fileId: string;

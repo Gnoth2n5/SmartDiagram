@@ -54,6 +54,7 @@ internal sealed class ProceduralFlowParserBase
         sw.Stop();
         var tableSummaries = BuildTableSummaries();
         var lineage = DataLineageBuilder.Build(_nodes);
+        var joinGraph = JoinGraphBuilder.Build(_nodes);
         var totalLines = string.IsNullOrEmpty(_rawSql) ? 0 : _rawSql.Count(c => c == '\n') + 1;
 
         return new FlowGraphDocument(
@@ -73,7 +74,8 @@ internal sealed class ProceduralFlowParserBase
                 GroupCount: _groups.Count,
                 TableCount: tableSummaries.Count,
                 CommentedBlockCount: _commentedBlocks.Count),
-            Lineage: lineage);
+            Lineage: lineage,
+            JoinGraph: joinGraph);
     }
 
     public void AddDiagnostic(DiagnosticSeverity sev, string msg, int line, int col)
@@ -136,6 +138,316 @@ internal sealed class ProceduralFlowParserBase
         }
 
         AddEndNodeWithId(endId, $"End {objectKind}", new SourceSpan(objectSpan.EndLine, 1, objectSpan.EndLine, 1, objectSpan.StartOffset + objectSpan.Length, 0));
+    }
+
+    public void BuildView(string viewName, IReadOnlyList<SqlToken> queryTokens, SourceSpan objectSpan)
+    {
+        queryTokens = UnwrapOuterParens(queryTokens);
+        var objId = $"obj_{++_objSeq}";
+        _objects.Add(new SqlObjectSummary(objId, "View", viewName, null, null, objectSpan));
+
+        var dotIdx = viewName.LastIndexOf('.');
+        var schema = dotIdx > 0 ? viewName[..dotIdx] : null;
+        var tableName = dotIdx > 0 ? viewName[(dotIdx + 1)..] : viewName;
+        var viewTargetRef = new TableReference(
+            Server: null,
+            Database: null,
+            Schema: schema,
+            TableName: tableName,
+            FullName: viewName,
+            Alias: null,
+            Operation: TableOperation.Read,
+            IsTempTable: false,
+            IsCte: false,
+            IsVirtualTriggerTable: false,
+            IsFilterOnly: false,
+            IsView: true);
+
+        var startId = AddTerminalNode(FlowNodeKind.Start, $"VIEW {viewName}", "SQL View", objectSpan);
+        var endId = $"n_{++_nodeSeq}";
+
+        var cursor = 0;
+        var cteDefs = new List<(string Name, List<SqlToken> Tokens, SourceSpan Span)>();
+        var cteNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (cursor < queryTokens.Count && queryTokens[cursor].IsKeyword("WITH"))
+        {
+            cursor++;
+            if (cursor < queryTokens.Count && queryTokens[cursor].IsKeyword("RECURSIVE")) cursor++;
+            while (cursor < queryTokens.Count)
+            {
+                if (!queryTokens[cursor].IsIdentOrWord) break;
+                var cteNameTok = queryTokens[cursor++];
+                var cteName = cteNameTok.Value;
+                if (cursor < queryTokens.Count && queryTokens[cursor].IsSymbol("("))
+                {
+                    var colDepth = 1;
+                    cursor++;
+                    while (cursor < queryTokens.Count && colDepth > 0)
+                    {
+                        if (queryTokens[cursor].IsSymbol("(")) colDepth++;
+                        else if (queryTokens[cursor].IsSymbol(")")) colDepth--;
+                        cursor++;
+                    }
+                }
+                if (cursor < queryTokens.Count && queryTokens[cursor].IsKeyword("AS")) cursor++;
+                // Optional PG MATERIALIZED / NOT MATERIALIZED
+                if (cursor + 1 < queryTokens.Count && queryTokens[cursor].IsKeyword("NOT") && queryTokens[cursor + 1].IsKeyword("MATERIALIZED")) cursor += 2;
+                else if (cursor < queryTokens.Count && queryTokens[cursor].IsKeyword("MATERIALIZED")) cursor++;
+
+                if (cursor >= queryTokens.Count || !queryTokens[cursor].IsSymbol("(")) break;
+                cursor++; // consume '('
+                var bodyStart = cursor;
+                var depth = 1;
+                while (cursor < queryTokens.Count && depth > 0)
+                {
+                    if (queryTokens[cursor].IsSymbol("(")) depth++;
+                    else if (queryTokens[cursor].IsSymbol(")")) depth--;
+                    if (depth > 0) cursor++;
+                }
+                var cteBody = queryTokens.Skip(bodyStart).Take(Math.Max(0, cursor - bodyStart)).ToList();
+                var endTok = cursor < queryTokens.Count ? queryTokens[cursor] : cteNameTok;
+                if (cursor < queryTokens.Count && queryTokens[cursor].IsSymbol(")")) cursor++;
+
+                cteNames.Add(cteName);
+                cteDefs.Add((cteName, cteBody, SpanFromTokens(cteNameTok, endTok)));
+
+                if (cursor < queryTokens.Count && queryTokens[cursor].IsSymbol(","))
+                {
+                    cursor++;
+                    continue;
+                }
+                break;
+            }
+        }
+
+        var cteNodeIdByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var unconsumedCteIds = new HashSet<string>(StringComparer.Ordinal);
+        var allCteNodeIds = new List<string>();
+
+        foreach (var (cteName, cteBody, cteSpan) in cteDefs)
+        {
+            var ext = ProceduralDmlExtractor.Extract(cteBody, inTriggerContext: false, externalCteNames: cteNames);
+            var tables = new List<TableReference> { viewTargetRef };
+            tables.AddRange(ext.Tables);
+
+            var readTargets = ext.Tables
+                .Where(t => !t.IsCte && !string.Equals(t.FullName, viewName, StringComparison.OrdinalIgnoreCase))
+                .Select(t => t.TableName)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(3)
+                .ToList();
+
+            var cteNodeId = $"n_{++_nodeSeq}";
+            _nodes.Add(new FlowNode(
+                Id: cteNodeId,
+                Kind: FlowNodeKind.Select,
+                Label: $"CTE {cteName}",
+                Subtitle: readTargets.Count > 0 ? $"← {string.Join(", ", readTargets)}" : "Common Table Expression",
+                ParentGroupId: null,
+                TargetTable: viewTargetRef,
+                Tables: tables,
+                SqlSnippet: SliceSql(cteSpan, 220),
+                LeadingComment: ClaimLeadingComment(cteSpan.StartLine),
+                Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null, ext.JoinRelations),
+                Span: cteSpan,
+                IsNoise: false));
+
+            var parentCtes = ext.Tables
+                .Where(t => t.IsCte && cteNodeIdByName.ContainsKey(t.TableName))
+                .Select(t => cteNodeIdByName[t.TableName])
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+
+            if (parentCtes.Count > 0)
+            {
+                foreach (var pId in parentCtes)
+                {
+                    AddEdge(pId, cteNodeId, FlowEdgeKind.Sequential, null);
+                    unconsumedCteIds.Remove(pId);
+                }
+            }
+            else
+            {
+                AddEdge(startId, cteNodeId, FlowEdgeKind.Sequential, null);
+            }
+
+            cteNodeIdByName[cteName] = cteNodeId;
+            unconsumedCteIds.Add(cteNodeId);
+            allCteNodeIds.Add(cteNodeId);
+        }
+
+        // Split remaining main query by top-level UNION [ALL] / INTERSECT / EXCEPT
+        var remaining = queryTokens.Skip(cursor).ToList();
+        var branches = SplitViewBranches(remaining);
+
+        if (branches.Count == 0)
+        {
+            if (allCteNodeIds.Count > 0)
+            {
+                foreach (var leaf in allCteNodeIds.Where(unconsumedCteIds.Contains))
+                {
+                    AddEdge(leaf, endId, FlowEdgeKind.Sequential, null);
+                }
+            }
+            else
+            {
+                AddEdge(startId, endId, FlowEdgeKind.Sequential, null);
+            }
+        }
+        else
+        {
+            var isMulti = branches.Count > 1;
+            for (var idx = 0; idx < branches.Count; idx++)
+            {
+                var (branchTokens, setOp) = branches[idx];
+                if (branchTokens.Count == 0) continue;
+
+                var branchSpan = SpanFromSlice(branchTokens);
+                var ext = ProceduralDmlExtractor.Extract(branchTokens, inTriggerContext: false, externalCteNames: cteNames);
+                var tables = new List<TableReference> { viewTargetRef };
+                tables.AddRange(ext.Tables);
+
+                var allSources = ext.Tables
+                    .Where(t => !string.Equals(t.FullName, viewName, StringComparison.OrdinalIgnoreCase))
+                    .Select(t => t.TableName)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                var srcPreview = allSources.Take(3).ToList();
+                var srcExtra = allSources.Count > 3 ? $" (+{allSources.Count - 3})" : string.Empty;
+
+                var branchLabel = isMulti
+                    ? $"Branch {idx + 1} → {tableName}"
+                    : $"SELECT → {tableName}";
+                var subParts = new List<string>();
+                if (!string.IsNullOrWhiteSpace(setOp)) subParts.Add(setOp);
+                if (srcPreview.Count > 0) subParts.Add($"← {string.Join(", ", srcPreview)}{srcExtra}");
+                var subtitle = subParts.Count > 0 ? string.Join(" · ", subParts) : "View Query";
+
+                var branchId = $"n_{++_nodeSeq}";
+                _nodes.Add(new FlowNode(
+                    Id: branchId,
+                    Kind: FlowNodeKind.Select,
+                    Label: branchLabel,
+                    Subtitle: subtitle,
+                    ParentGroupId: null,
+                    TargetTable: viewTargetRef,
+                    Tables: tables,
+                    SqlSnippet: SliceSql(branchSpan, 220),
+                    LeadingComment: ClaimLeadingComment(branchSpan.StartLine),
+                    Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null, ext.JoinRelations),
+                    Span: branchSpan,
+                    IsNoise: false));
+
+                var parentCtes = ext.Tables
+                    .Where(t => t.IsCte && cteNodeIdByName.ContainsKey(t.TableName))
+                    .Select(t => cteNodeIdByName[t.TableName])
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+
+                if (parentCtes.Count > 0)
+                {
+                    foreach (var pId in parentCtes)
+                    {
+                        AddEdge(pId, branchId, FlowEdgeKind.Sequential, null);
+                        unconsumedCteIds.Remove(pId);
+                    }
+                }
+                else if (branches.Count == 1 && allCteNodeIds.Count > 0)
+                {
+                    foreach (var leaf in allCteNodeIds.Where(unconsumedCteIds.Contains).ToList())
+                    {
+                        AddEdge(leaf, branchId, FlowEdgeKind.Sequential, null);
+                        unconsumedCteIds.Remove(leaf);
+                    }
+                }
+                else
+                {
+                    AddEdge(startId, branchId, FlowEdgeKind.Sequential, null);
+                }
+
+                AddEdge(branchId, endId, FlowEdgeKind.Sequential, isMulti ? setOp : null);
+            }
+        }
+
+        AddEndNodeWithId(endId, "End View", new SourceSpan(objectSpan.EndLine, 1, objectSpan.EndLine, 1, objectSpan.StartOffset + objectSpan.Length, 0));
+    }
+
+    private static IReadOnlyList<SqlToken> UnwrapOuterParens(IReadOnlyList<SqlToken> tokens)
+    {
+        var current = tokens;
+        while (current.Count >= 2 && current[0].IsSymbol("(") && current[^1].IsSymbol(")"))
+        {
+            var depth = 0;
+            var closesAtEnd = true;
+            for (var i = 0; i < current.Count - 1; i++)
+            {
+                if (current[i].IsSymbol("(")) depth++;
+                else if (current[i].IsSymbol(")"))
+                {
+                    depth--;
+                    if (depth == 0)
+                    {
+                        closesAtEnd = false;
+                        break;
+                    }
+                }
+            }
+
+            if (!closesAtEnd || depth != 1)
+            {
+                break;
+            }
+
+            current = current.Skip(1).Take(current.Count - 2).ToList();
+        }
+
+        return current;
+    }
+
+    private static List<(List<SqlToken> Tokens, string? SetOpLabel)> SplitViewBranches(List<SqlToken> tokens)
+    {
+        var result = new List<(List<SqlToken>, string?)>();
+        if (tokens.Count == 0) return result;
+
+        var current = new List<SqlToken>();
+        string? pendingOp = null;
+        var depth = 0;
+
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            var t = tokens[i];
+            if (t.IsSymbol("(")) depth++;
+            else if (t.IsSymbol(")")) depth = Math.Max(0, depth - 1);
+
+            if (depth == 0 && (t.IsKeyword("UNION") || t.IsKeyword("INTERSECT") || t.IsKeyword("EXCEPT")))
+            {
+                if (current.Count > 0)
+                {
+                    result.Add((current, pendingOp));
+                    current = [];
+                }
+                if (t.IsKeyword("UNION") && i + 1 < tokens.Count && tokens[i + 1].IsKeyword("ALL"))
+                {
+                    pendingOp = "UNION ALL";
+                    i++;
+                }
+                else
+                {
+                    pendingOp = t.Value.ToUpperInvariant();
+                }
+                continue;
+            }
+
+            current.Add(t);
+        }
+
+        if (current.Count > 0)
+        {
+            result.Add((current, pendingOp));
+        }
+
+        return result;
     }
 
     public void BuildAdHocBatch(IReadOnlyList<SqlToken> tokens)
@@ -860,7 +1172,8 @@ internal sealed class ProceduralFlowParserBase
                 ExecTarget: execTarget,
                 IsDynamicSql: isDynamicSql,
                 TriggerTable: null,
-                TriggerEvents: null),
+                TriggerEvents: null,
+                JoinRelations: extraction.JoinRelations),
             Span: span,
             IsNoise: isNoise));
 

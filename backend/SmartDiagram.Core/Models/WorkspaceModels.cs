@@ -3,7 +3,8 @@ namespace SmartDiagram.Core.Models;
 public enum CrossObjectLinkKind
 {
     ExecCall,
-    TriggerFire
+    TriggerFire,
+    ViewRef
 }
 
 public sealed record WorkspaceFileInput(

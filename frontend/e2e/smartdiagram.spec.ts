@@ -234,7 +234,10 @@ test.describe('SmartDiagram E2E', () => {
     expect(afterCollapseNodes).toBeLessThan(initialNodes);
     await expect(page.locator('[data-testid="flow-group"][data-collapsed="true"]').first()).toBeVisible();
 
-    // Toggle PRINT filter ON -> count increases, then OFF -> count returns
+    // Open Filters popover and toggle PRINT filter ON -> count increases, then OFF -> count returns
+    await page.getByTestId('btn-filters-menu').click();
+    await expect(page.getByTestId('filters-dropdown')).toBeVisible();
+
     const printFilter = page.getByTestId('filter-print');
     await printFilter.click();
     await page.waitForTimeout(350);
@@ -245,6 +248,10 @@ test.describe('SmartDiagram E2E', () => {
     await page.waitForTimeout(350);
     const backNodes = await page.getByTestId('flow-node').count();
     expect(backNodes).toBe(afterCollapseNodes);
+
+    // Close Filters popover cleanly before screenshot
+    await page.getByTestId('btn-filters-menu').click();
+    await expect(page.getByTestId('filters-dropdown')).toBeHidden();
 
     await page.screenshot({
       path: path.join(SCREENSHOTS_DIR, '03-group-collapsed-and-filters.png'),
@@ -513,6 +520,117 @@ END`
 
     await page.screenshot({
       path: path.join(SCREENSHOTS_DIR, '12-mysql-and-oracle-plugins.png'),
+      fullPage: false,
+    });
+  });
+
+  test('13 - SQL View parses CTE & UNION flow, shows VIEW lineage badge, and links from Procedure', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByTestId('btn-parse-now')).toBeVisible();
+
+    const procSql = `CREATE PROCEDURE dbo.usp_LoadReport
+AS
+BEGIN
+    INSERT INTO dbo.Daily_Report (EmpNo, DeptName)
+    SELECT EmpNo, DeptName
+    FROM dbo.v_EmployeeConsolidated;
+END;`;
+
+    const viewSql = `CREATE OR ALTER VIEW dbo.v_EmployeeConsolidated
+AS
+WITH ActiveStaff AS (
+    SELECT EmpNo, DeptId
+    FROM dbo.Employees
+    WHERE IsActive = 1
+)
+SELECT a.EmpNo, d.DeptName
+FROM ActiveStaff a
+INNER JOIN dbo.Departments d ON a.DeptId = d.DeptId
+UNION ALL
+SELECT e.EmpNo, 'External' AS DeptName
+FROM [HR_SRV].[HR_DB].dbo.hr_staff e;`;
+
+    await setWorkspaceTabs(page, [
+      { fileId: 'tab-proc', fileName: 'usp_LoadReport.sql', dialect: 'tsql', sql: procSql },
+      { fileId: 'tab-view', fileName: 'v_EmployeeConsolidated.sql', dialect: 'tsql', sql: viewSql },
+    ]);
+    await expect(page.getByTestId('workspace-tab')).toHaveCount(2, { timeout: 15000 });
+    await page.waitForTimeout(450);
+
+    // Procedure INSERT node links to View and allows drill-down
+    const insNode = page.locator('[data-testid="flow-node"][data-node-kind="insert"]').first();
+    await expect(insNode).toContainText('View: dbo.v_EmployeeConsolidated');
+    await insNode.getByTestId('btn-drill-down').click({ force: true });
+    await page.waitForTimeout(500);
+
+    await expect(page.getByTestId('active-object-name')).toContainText('dbo.v_EmployeeConsolidated');
+    await expect(page.getByTestId('breadcrumb-bar')).toContainText('dbo.v_EmployeeConsolidated');
+
+    // Switch to Lineage View and verify VIEW badge & Inspector
+    await page.getByTestId('view-lineage').click();
+    await expect(page.getByTestId('lineage-cluster').first()).toBeVisible({ timeout: 15000 });
+    await page.waitForTimeout(450);
+
+    const viewLineageCard = page.locator('[data-testid="lineage-table"][data-table-name="v_EmployeeConsolidated"]').first();
+    await expect(viewLineageCard.getByTestId('view-badge')).toHaveText('VIEW');
+    await viewLineageCard.click({ force: true });
+    await expect(page.getByTestId('inspector-panel')).toContainText('Lineage View');
+    await page.getByTestId('btn-fit-view').click();
+    await page.waitForTimeout(350);
+
+    await page.screenshot({
+      path: path.join(SCREENSHOTS_DIR, '13-sql-view-lineage-and-flow.png'),
+      fullPage: false,
+    });
+  });
+
+  test('14 - Joins view renders table join graph with join keys and Inspector sync', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByTestId('btn-parse-now')).toBeVisible();
+
+    const oracleJoinView = `CREATE OR REPLACE VIEW V_SHIPPING_SUMMARY AS
+(
+SELECT DISTINCT
+    o.order_no,
+    c.customer_name,
+    i.item_name,
+    ct.country_name
+FROM
+    ORD_HEADER o,
+    ORD_ITEM ol,
+    CUSTOMERS c,
+    ITEM_MASTER i,
+    COUNTRIES ct
+WHERE
+    o.plant = ol.plant
+    AND o.order_no = ol.order_no
+    AND o.customer_id = c.customer_id
+    AND ol.plant = i.plant
+    AND ol.item_no = i.item_no
+    AND c.country_code = ct.code(+)
+);`;
+
+    await setWorkspaceTabs(page, [
+      { fileId: 'tab-1', fileName: 'V_SHIPPING_SUMMARY.sql', dialect: 'oracle', sql: oracleJoinView },
+    ]);
+    await page.waitForTimeout(550);
+    await expect(page.getByTestId('diagnostics-banner')).toHaveCount(0);
+
+    await page.getByTestId('view-joins').click();
+    await expect(page.getByTestId('join-table')).toHaveCount(5, { timeout: 15000 });
+    await page.waitForTimeout(450);
+
+    // Click ORD_ITEM table to highlight its join neighbors and open Inspector
+    const itemNode = page.locator('[data-testid="join-table"][data-table-name="ORD_ITEM"]').first();
+    await itemNode.click({ force: true });
+    const inspector = page.getByTestId('inspector-panel');
+    await expect(inspector).toBeVisible();
+    await expect(inspector).toContainText('Join Connections');
+    await page.getByTestId('btn-fit-view').click();
+    await page.waitForTimeout(350);
+
+    await page.screenshot({
+      path: path.join(SCREENSHOTS_DIR, '14-joins-graph-view.png'),
       fullPage: false,
     });
   });

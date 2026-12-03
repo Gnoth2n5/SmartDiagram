@@ -1,5 +1,5 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { Table2 } from 'lucide-react';
+import { Eye, Table2 } from 'lucide-react';
 import type { TableOperation } from '../../types/flowGraph';
 import type { LineageNodeData } from '../../layout/lineageLayout';
 
@@ -22,7 +22,8 @@ export function LineageTableNode({ data, selected }: NodeProps) {
       data-dimmed={isDimmed ? 'true' : 'false'}
       data-focused={isFocused ? 'true' : 'false'}
       className={[
-        'w-full h-full rounded-lg bg-slate-900/95 border border-slate-700 px-3 py-2 shadow-md flex flex-col justify-between transition-all select-none',
+        'w-full h-full rounded-lg bg-slate-900/95 border px-3 py-2 shadow-md flex flex-col justify-between transition-all select-none',
+        table.isView ? 'border-cyan-500/50' : 'border-slate-700',
         selected || isFocused ? 'ring-2 ring-cyan-400 border-cyan-400' : '',
         isDimmed ? 'opacity-20' : '',
       ].join(' ')}
@@ -31,7 +32,11 @@ export function LineageTableNode({ data, selected }: NodeProps) {
 
       <div className="flex items-center justify-between gap-2 min-w-0">
         <div className="flex items-center gap-1.5 min-w-0">
-          <Table2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+          {table.isView ? (
+            <Eye className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+          ) : (
+            <Table2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+          )}
           <span className="text-xs font-semibold text-slate-100 truncate" title={table.fullName}>
             {table.tableName}
           </span>
@@ -41,6 +46,14 @@ export function LineageTableNode({ data, selected }: NodeProps) {
 
       <div className="flex items-center justify-between gap-1.5">
         <div className="flex items-center gap-1">
+          {table.isView && (
+            <span
+              data-testid="view-badge"
+              className="px-1.5 py-0.2 rounded border bg-cyan-500/20 text-cyan-300 border-cyan-500/40 text-[9px] font-bold shrink-0"
+            >
+              VIEW
+            </span>
+          )}
           {table.operations.map((op) => {
             const b = OP_BADGES[op];
             return (

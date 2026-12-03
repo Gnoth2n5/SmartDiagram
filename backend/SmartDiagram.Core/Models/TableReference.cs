@@ -19,7 +19,9 @@ public sealed record TableReference(
     TableOperation Operation,
     bool IsTempTable,
     bool IsCte,
-    bool IsVirtualTriggerTable
+    bool IsVirtualTriggerTable,
+    bool IsFilterOnly = false,
+    bool IsView = false
 );
 
 public sealed record TableSummary(

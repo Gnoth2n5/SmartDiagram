@@ -344,4 +344,73 @@ public class TSqlControlFlowTests
         Assert.Contains(TableOperation.Update, orders.SelfOperations!);
         Assert.DoesNotContain(doc.Lineage.Edges, e => e.SourceTableId == orders.Id && e.TargetTableId == orders.Id);
     }
+
+    [Fact]
+    public void InsertWithLeftJoinIsNullAntiJoin_DoesNotMarkSelfInsert()
+    {
+        const string sql = """
+            INSERT INTO AS_PARA (ParaName, Description, ParaValue)
+            SELECT 'KQTWINSID' AS ParaName, A.empno, 'N' AS ParaValue
+            FROM special_recv_clock_tmp A
+            LEFT JOIN as_para b ON a.empno = b.Description AND ParaName = 'KQTWINSID'
+            WHERE a.attCategory = 'DOOR'
+              AND DATEDIFF(DD, GETDATE(), bgn_dt) <= 0
+              AND DATEDIFF(DD, GETDATE(), end_dt) >= 0
+              AND b.Description IS NULL;
+            """;
+
+        var doc = _parser.Parse(sql);
+
+        Assert.Empty(doc.Diagnostics);
+        var ins = doc.Nodes.Single(n => n.Kind == FlowNodeKind.Insert);
+        var asParaRead = Assert.Single(ins.Tables, t => t.TableName.Equals("as_para", StringComparison.OrdinalIgnoreCase) && t.Operation == TableOperation.Read);
+        Assert.True(asParaRead.IsFilterOnly);
+
+        Assert.NotNull(doc.Lineage);
+        var asPara = Assert.Single(doc.Lineage!.Tables, t => t.TableName.Equals("AS_PARA", StringComparison.OrdinalIgnoreCase));
+        var clockTmp = Assert.Single(doc.Lineage.Tables, t => t.TableName.Equals("special_recv_clock_tmp", StringComparison.OrdinalIgnoreCase));
+
+        Assert.True(asPara.SelfOperations is null || asPara.SelfOperations.Count == 0);
+        Assert.Contains(doc.Lineage.Edges, e =>
+            e.SourceTableId == clockTmp.Id &&
+            e.TargetTableId == asPara.Id &&
+            e.Operation == TableOperation.Insert);
+    }
+
+    [Fact]
+    public void InsertWithWhereNotExistsOnTarget_DoesNotMarkSelfInsert()
+    {
+        const string sql = """
+            INSERT INTO dbo.Orders (OrderNo)
+            SELECT s.OrderNo
+            FROM dbo.Orders_Staging s
+            WHERE NOT EXISTS (SELECT 1 FROM dbo.Orders o WHERE o.OrderNo = s.OrderNo);
+            """;
+
+        var doc = _parser.Parse(sql);
+
+        Assert.Empty(doc.Diagnostics);
+        Assert.NotNull(doc.Lineage);
+        var orders = Assert.Single(doc.Lineage!.Tables, t => t.TableName == "Orders");
+        Assert.True(orders.SelfOperations is null || orders.SelfOperations.Count == 0);
+    }
+
+    [Fact]
+    public void GenuineSelfInsert_StillMarksSelfInsert()
+    {
+        const string sql = """
+            INSERT INTO dbo.Orders (OrderNo)
+            SELECT OrderNo + '_COPY'
+            FROM dbo.Orders
+            WHERE Status = 1;
+            """;
+
+        var doc = _parser.Parse(sql);
+
+        Assert.Empty(doc.Diagnostics);
+        Assert.NotNull(doc.Lineage);
+        var orders = Assert.Single(doc.Lineage!.Tables, t => t.TableName == "Orders");
+        Assert.NotNull(orders.SelfOperations);
+        Assert.Contains(TableOperation.Insert, orders.SelfOperations!);
+    }
 }

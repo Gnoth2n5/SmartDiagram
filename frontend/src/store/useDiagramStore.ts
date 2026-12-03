@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type {
   FlowGraphDocument,
+  JoinGraphEdge,
   LineageEdge,
   WorkspaceFileInput,
   WorkspaceParseResult,
@@ -63,7 +64,7 @@ interface DiagramState {
   dialect: string;
   document: FlowGraphDocument | null;
 
-  viewMode: 'execution' | 'lineage';
+  viewMode: 'execution' | 'lineage' | 'joins';
   expandedLinkIds: string[];
   breadcrumbStack: BreadcrumbItem[];
 
@@ -75,6 +76,8 @@ interface DiagramState {
   selectedGroupId: string | null;
   selectedLineageTableId: string | null;
   selectedLineageEdge: LineageEdge | null;
+  selectedJoinTableId: string | null;
+  selectedJoinEdge: JoinGraphEdge | null;
   focusedEntity: FocusedEntity | null;
   syncCursorToDiagram: boolean;
   jumpToLineRequest: { line: number; endLine: number; seq: number } | null;
@@ -92,7 +95,7 @@ interface DiagramState {
   setActiveTab: (fileId: string, clearBreadcrumbs?: boolean) => void;
   importWorkspaceTabs: (tabs: WorkspaceFileInput[]) => Promise<void>;
 
-  setViewMode: (mode: 'execution' | 'lineage') => void;
+  setViewMode: (mode: 'execution' | 'lineage' | 'joins') => void;
   toggleExpandLink: (linkId: string) => void;
   drillDownToLink: (targetFileId: string, targetObjectName: string, sourceNodeId?: string) => void;
   navigateBreadcrumb: (index: number) => void;
@@ -105,6 +108,8 @@ interface DiagramState {
   selectGroup: (groupId: string | null, jumpEditor?: boolean) => void;
   selectLineageTable: (tableId: string | null) => void;
   selectLineageEdge: (edge: LineageEdge | null) => void;
+  selectJoinTable: (tableId: string | null) => void;
+  selectJoinEdge: (edge: JoinGraphEdge | null) => void;
   setFocusedEntity: (entity: FocusedEntity | null) => void;
   setSyncCursorToDiagram: (enabled: boolean) => void;
   requestJumpToLine: (line: number, endLine?: number) => void;
@@ -137,6 +142,8 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
   selectedGroupId: null,
   selectedLineageTableId: null,
   selectedLineageEdge: null,
+  selectedJoinTableId: null,
+  selectedJoinEdge: null,
   focusedEntity: null,
   syncCursorToDiagram: true,
   jumpToLineRequest: null,
@@ -341,6 +348,8 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
       selectedGroupId: null,
       selectedLineageTableId: null,
       selectedLineageEdge: null,
+      selectedJoinTableId: null,
+      selectedJoinEdge: null,
       fitViewSeq: state.fitViewSeq + 1,
     })),
 
@@ -437,6 +446,8 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
       selectedGroupId: null,
       selectedLineageTableId: null,
       selectedLineageEdge: null,
+      selectedJoinTableId: null,
+      selectedJoinEdge: null,
       jumpToLineRequest:
         jumpEditor && node
           ? {
@@ -456,6 +467,8 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
       selectedNodeId: null,
       selectedLineageTableId: null,
       selectedLineageEdge: null,
+      selectedJoinTableId: null,
+      selectedJoinEdge: null,
       jumpToLineRequest:
         jumpEditor && grp
           ? {
@@ -471,6 +484,8 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
     set({
       selectedLineageTableId: tableId,
       selectedLineageEdge: null,
+      selectedJoinTableId: null,
+      selectedJoinEdge: null,
       selectedNodeId: null,
       selectedGroupId: null,
     });
@@ -480,6 +495,38 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
     set((state) => ({
       selectedLineageEdge: edge,
       selectedLineageTableId: null,
+      selectedJoinTableId: null,
+      selectedJoinEdge: null,
+      selectedNodeId: null,
+      selectedGroupId: null,
+      jumpToLineRequest:
+        edge && edge.lineNumbers.length > 0
+          ? {
+              line: edge.lineNumbers[0],
+              endLine: edge.lineNumbers[0],
+              seq: (state.jumpToLineRequest?.seq ?? 0) + 1,
+            }
+          : state.jumpToLineRequest,
+    }));
+  },
+
+  selectJoinTable: (tableId) => {
+    set({
+      selectedJoinTableId: tableId,
+      selectedJoinEdge: null,
+      selectedLineageTableId: null,
+      selectedLineageEdge: null,
+      selectedNodeId: null,
+      selectedGroupId: null,
+    });
+  },
+
+  selectJoinEdge: (edge) => {
+    set((state) => ({
+      selectedJoinEdge: edge,
+      selectedJoinTableId: null,
+      selectedLineageTableId: null,
+      selectedLineageEdge: null,
       selectedNodeId: null,
       selectedGroupId: null,
       jumpToLineRequest:
