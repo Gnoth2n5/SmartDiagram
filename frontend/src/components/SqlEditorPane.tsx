@@ -4,6 +4,7 @@ import editorWorker from 'monaco-editor/editor/editor.worker.js?worker';
 import Editor, { loader, type OnMount } from '@monaco-editor/react';
 import { AlertTriangle, Link2, Link2Off } from 'lucide-react';
 import { useDiagramStore } from '../store/useDiagramStore';
+import type { WorkspaceFileInput } from '../types/flowGraph';
 
 import { WorkspaceTabs } from './WorkspaceTabs';
 
@@ -30,14 +31,17 @@ export function SqlEditorPane() {
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const decorationIdsRef = useRef<string[]>([]);
 
-  // Expose deterministic setter for Playwright E2E tests
+  // Expose deterministic setters for Playwright E2E tests
   useEffect(() => {
     const win = window as unknown as Record<string, unknown>;
     win.__setSmartDiagramSql = (sql: string) => {
       useDiagramStore.getState().setSqlText(sql, true);
     };
+    win.__setSmartDiagramWorkspace = (tabs: WorkspaceFileInput[]) =>
+      useDiagramStore.getState().importWorkspaceTabs(tabs);
     return () => {
       delete win.__setSmartDiagramSql;
+      delete win.__setSmartDiagramWorkspace;
     };
   }, []);
 

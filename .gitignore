@@ -15,6 +15,9 @@ backend/SmartDiagram.Api/wwwroot/
 frontend/playwright-report/
 frontend/test-results/
 
+# Publish output
+publish-iis/
+
 # OS / Editor
 .DS_Store
 *.log

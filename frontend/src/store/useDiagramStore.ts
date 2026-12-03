@@ -7,12 +7,9 @@ import type {
 } from '../types/flowGraph';
 import {
   detectSqlDialect,
-  fetchSampleSql,
-  fetchSampleWorkspace,
   parseWorkspace,
 } from '../api/parseClient';
 import { loadWorkspaceFromDb, saveWorkspaceToDb } from '../storage/workspaceDb';
-import { DIALECT_PRESET_SQL } from '../presets/dialectPresets';
 
 export interface NoiseFilters {
   showPrint: boolean;
@@ -34,38 +31,11 @@ export interface BreadcrumbItem {
   nodeId?: string;
 }
 
-const DEFAULT_STARTER_SQL = `CREATE PROCEDURE [dbo].[P_SyncOrders_Demo]
-AS
-BEGIN
-    DECLARE @PendingCount INT = 0;
-
-    -- Check pending staging records
-    SELECT @PendingCount = COUNT(*) FROM dbo.Orders_Staging WHERE Status = 0;
-
-    IF @PendingCount > 0
-    BEGIN
-        INSERT INTO dbo.Orders_History (OrderId, TotalAmount, SyncedAt)
-        SELECT OrderId, TotalAmount, GETDATE()
-        FROM dbo.Orders_Staging
-        WHERE Status = 0;
-
-        UPDATE A
-        SET A.Status = 1, A.SyncedAt = GETDATE()
-        FROM dbo.Orders_Staging A
-        INNER JOIN dbo.Orders_History B ON A.OrderId = B.OrderId
-        WHERE A.Status = 0;
-    END
-    ELSE
-    BEGIN
-        PRINT 'No pending orders to sync.';
-    END
-END;`;
-
 const INITIAL_TAB: WorkspaceFileInput = {
   fileId: 'tab-1',
-  fileName: 'P_SyncOrders_Demo.sql',
+  fileName: 'query_1.sql',
   dialect: 'tsql',
-  sql: DEFAULT_STARTER_SQL,
+  sql: '',
 };
 
 let activeAbortController: AbortController | null = null;
@@ -114,10 +84,7 @@ interface DiagramState {
   setSqlText: (sql: string, immediate?: boolean) => void;
   setDialect: (dialect: string) => void;
   autoDetectDialect: () => Promise<void>;
-  loadDialectPreset: (dialect: string) => Promise<void>;
   parseNow: (triggerFitView?: boolean) => Promise<void>;
-  loadSample: () => Promise<void>;
-  loadSampleWorkspace: () => Promise<void>;
 
   addTab: (name?: string, dialect?: string, sql?: string) => void;
   closeTab: (fileId: string) => void;
@@ -223,29 +190,6 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
     get().setDialect(detected);
   },
 
-  loadDialectPreset: async (dialect: string) => {
-    const preset = DIALECT_PRESET_SQL[dialect];
-    if (!preset) {
-      get().setDialect(dialect);
-      return;
-    }
-    const { tabs, activeTabId } = get();
-    const updatedTabs = tabs.map((t) =>
-      t.fileId === activeTabId ? { ...t, dialect, fileName: preset.fileName, sql: preset.sql } : t
-    );
-    set({
-      tabs: updatedTabs,
-      dialect,
-      sqlText: preset.sql,
-      collapsedGroupIds: [],
-      expandedLinkIds: [],
-      selectedNodeId: null,
-      selectedGroupId: null,
-    });
-    persistDebounced(updatedTabs, activeTabId);
-    await get().parseNow(true);
-  },
-
   parseNow: async (triggerFitView = false) => {
     const { tabs, activeTabId } = get();
     if (activeAbortController) {
@@ -286,85 +230,6 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
       set({
         isLoading: false,
         error: err instanceof Error ? err.message : 'Failed to parse workspace',
-      });
-    }
-  },
-
-  loadSample: async () => {
-    if (debounceTimer) {
-      clearTimeout(debounceTimer);
-      debounceTimer = null;
-    }
-    set({ isLoading: true, error: null });
-    try {
-      const sample = await fetchSampleSql();
-      const singleTab: WorkspaceFileInput = {
-        fileId: 'tab-1',
-        fileName: sample.name,
-        dialect: sample.dialect || 'tsql',
-        sql: sample.sql,
-      };
-      set({
-        tabs: [singleTab],
-        activeTabId: singleTab.fileId,
-        sqlText: singleTab.sql,
-        dialect: singleTab.dialect,
-        collapsedGroupIds: [],
-        expandedLinkIds: [],
-        breadcrumbStack: [],
-        selectedNodeId: null,
-        selectedGroupId: null,
-        selectedLineageTableId: null,
-        selectedLineageEdge: null,
-        focusedEntity: null,
-      });
-      persistDebounced([singleTab], singleTab.fileId);
-      await get().parseNow(true);
-      const firstObj = get().document?.objects[0];
-      if (firstObj && firstObj.span.startLine > 1) {
-        get().requestJumpToLine(firstObj.span.startLine, firstObj.span.startLine);
-      }
-    } catch (err) {
-      set({
-        isLoading: false,
-        error: err instanceof Error ? err.message : 'Failed to load sample SQL',
-      });
-    }
-  },
-
-  loadSampleWorkspace: async () => {
-    if (debounceTimer) {
-      clearTimeout(debounceTimer);
-      debounceTimer = null;
-    }
-    set({ isLoading: true, error: null });
-    try {
-      const wsSample = await fetchSampleWorkspace();
-      const first = wsSample.files[0];
-      set({
-        tabs: wsSample.files,
-        activeTabId: first.fileId,
-        sqlText: first.sql,
-        dialect: first.dialect,
-        collapsedGroupIds: [],
-        expandedLinkIds: [],
-        breadcrumbStack: [],
-        selectedNodeId: null,
-        selectedGroupId: null,
-        selectedLineageTableId: null,
-        selectedLineageEdge: null,
-        focusedEntity: null,
-      });
-      persistDebounced(wsSample.files, first.fileId);
-      await get().parseNow(true);
-      const firstObj = get().document?.objects[0];
-      if (firstObj && firstObj.span.startLine > 1) {
-        get().requestJumpToLine(firstObj.span.startLine, firstObj.span.startLine);
-      }
-    } catch (err) {
-      set({
-        isLoading: false,
-        error: err instanceof Error ? err.message : 'Failed to load multi-file workspace',
       });
     }
   },

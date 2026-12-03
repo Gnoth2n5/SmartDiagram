@@ -219,12 +219,6 @@ export interface SqlDialectDescriptor {
   available: boolean;
 }
 
-export interface SampleSqlResponse {
-  name: string;
-  dialect: string;
-  sql: string;
-}
-
 export type CrossObjectLinkKind = 'execCall' | 'triggerFire';
 
 export interface WorkspaceFileInput {
@@ -257,9 +251,4 @@ export interface WorkspaceParseResult {
   files: WorkspaceFileResult[];
   links: CrossObjectLink[];
   globalLineage: DataLineageGraph;
-}
-
-export interface SampleWorkspaceResponse {
-  name: string;
-  files: WorkspaceFileInput[];
 }

@@ -358,7 +358,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
           <div className="px-4 py-3 rounded-xl bg-slate-900/90 border border-slate-800 text-sm text-slate-400">
             {viewMode === 'lineage'
               ? 'No table data flow detected in this script.'
-              : 'Enter SQL on the left or click Load Sample to visualize the execution flow.'}
+              : 'Paste or write SQL on the left to visualize the execution flow.'}
           </div>
         </div>
       )}

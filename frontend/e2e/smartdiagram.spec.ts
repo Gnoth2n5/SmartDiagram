@@ -1,19 +1,124 @@
 import { expect, test, type Page } from '@playwright/test';
+import fs from 'node:fs';
 import path from 'node:path';
 
 const SCREENSHOTS_DIR = path.resolve(import.meta.dirname, 'screenshots');
+const PROCEDURE_SQL = fs.readFileSync(path.resolve(import.meta.dirname, '../../procedure.sql'), 'utf-8');
 
-async function loadProcedureSample(page: Page) {
-  await page.goto('/');
-  await expect(page.getByTestId('btn-load-sample')).toBeVisible();
-  await page.getByTestId('btn-load-sample').click();
-  await expect(page.getByTestId('active-object-name')).toContainText('P_EmpSyn_new_v250625', {
-    timeout: 15000,
-  });
-  await expect(page.getByTestId('flow-node').first()).toBeVisible({ timeout: 15000 });
-  // Give React Flow fitView animation a short moment to settle
-  await page.waitForTimeout(450);
-}
+const CHILD_PROC_SQL = `CREATE PROCEDURE [dbo].[P_EmpSyn_PlantControl_v25062501]
+AS
+BEGIN
+    IF EXISTS (SELECT 1 FROM dbo.tmp_emp_dev WHERE status = 0 AND flag = 4)
+    BEGIN
+        INSERT INTO [WVNFACESYNC].[WVNFACESYNC].dbo.syn_emp_dev
+            (EmpNo, EmpCh, EmpStatus, Dev_Use, Dev_Type, ICNo, HireDate, ResignDate, InsertTime, sync_state)
+        SELECT DISTINCT
+            a.EmpNo, a.ChName, '1', b.description, b.description,
+            a.ICNo, ISNULL(a.HireDate, GETDATE()), '2099-01-01', GETDATE(), 0
+        FROM dbo.co_tempemployees a
+        INNER JOIN dbo.as_para b ON a.PlantID = b.ParaValue AND b.ParaName = 'PlantFaceGroup'
+        WHERE ISNULL(a.IsResign, '') = '';
+
+        UPDATE dbo.tmp_emp_dev
+        SET status = 7, processtime = GETDATE()
+        WHERE status = 0 AND flag = 4;
+    END
+END;`;
+
+const TRIGGER_SQL = `CREATE TRIGGER [dbo].[TR_co_employees_Audit]
+ON [dbo].[co_employees]
+AFTER INSERT, UPDATE
+AS
+BEGIN
+    INSERT INTO dbo.co_employees_audit (EmpNo, ICNo, ActionType, ChangedAt)
+    SELECT
+        i.EmpNo,
+        i.ICNo,
+        CASE WHEN d.EmpNo IS NULL THEN 'INSERT' ELSE 'UPDATE' END,
+        GETDATE()
+    FROM INSERTED i
+    LEFT JOIN DELETED d ON i.EmpNo = d.EmpNo;
+END;`;
+
+const PGSQL_FIXTURE = `CREATE OR REPLACE PROCEDURE public.sync_employees(p_batch_id INT)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_row RECORD;
+BEGIN
+    IF p_batch_id > 0 THEN
+        INSERT INTO public.emp_target (emp_no, status)
+        SELECT emp_no, 'ACTIVE' FROM public.emp_staging WHERE batch_id = p_batch_id
+        ON CONFLICT (emp_no) DO UPDATE SET status = EXCLUDED.status;
+    ELSIF p_batch_id = 0 THEN
+        RAISE NOTICE 'Empty batch';
+    ELSE
+        FOR v_row IN SELECT emp_no FROM public.emp_staging LOOP
+            UPDATE public.emp_target SET status = 'RETRY' WHERE emp_no = v_row.emp_no;
+            EXIT WHEN v_row.emp_no IS NULL;
+        END LOOP;
+    END IF;
+
+    CALL public.notify_sync_done(p_batch_id);
+EXCEPTION
+    WHEN OTHERS THEN
+        INSERT INTO public.sync_errors (msg) VALUES ('failed');
+        RAISE EXCEPTION 'Sync error';
+END;
+$$;`;
+
+const MYSQL_FIXTURE = `DELIMITER //
+CREATE PROCEDURE \`sp_reconcile_orders\`(IN p_days INT)
+BEGIN
+    DECLARE v_cnt INT DEFAULT 0;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        INSERT INTO \`err_logs\`(\`msg\`) VALUES('mysql error');
+    END;
+
+    START TRANSACTION;
+
+    IF p_days > 0 THEN
+        INSERT INTO \`orders_archive\`(\`id\`, \`total\`)
+        SELECT \`id\`, \`total\` FROM \`orders_live\`
+        ON DUPLICATE KEY UPDATE \`total\` = VALUES(\`total\`);
+    ELSEIF p_days = 0 THEN
+        REPEAT
+            SET v_cnt = v_cnt + 1;
+            IF v_cnt >= 3 THEN
+                LEAVE;
+            END IF;
+        UNTIL v_cnt > 5 END REPEAT;
+    END IF;
+
+    CALL \`sp_notify_reconcile\`();
+    COMMIT;
+END //
+DELIMITER ;`;
+
+const ORACLE_FIXTURE = `CREATE OR REPLACE PACKAGE BODY PKG_HR_SYNC IS
+    PROCEDURE SP_SYNC_EMP(p_org_id IN NUMBER) IS
+        v_count NUMBER := 0;
+    BEGIN
+        IF p_org_id > 0 THEN
+            MERGE INTO hr_employees t
+            USING hr_staging@ERP_DBLINK s ON (t.emp_id = s.emp_id)
+            WHEN MATCHED THEN UPDATE SET t.full_name = s.full_name;
+        ELSIF p_org_id = 0 THEN
+            FOR rec IN (SELECT emp_id FROM hr_staging@ERP_DBLINK) LOOP
+                DBMS_OUTPUT.PUT_LINE(rec.emp_id);
+            END LOOP;
+        ELSE
+            EXECUTE IMMEDIATE 'TRUNCATE TABLE hr_tmp';
+        END IF;
+    EXCEPTION
+        WHEN OTHERS THEN
+            INSERT INTO hr_err_log(msg) VALUES ('oracle err');
+            ROLLBACK;
+    END SP_SYNC_EMP;
+END PKG_HR_SYNC;
+/`;
 
 async function setSqlInEditor(page: Page, sql: string) {
   await page.evaluate((text) => {
@@ -26,9 +131,41 @@ async function setSqlInEditor(page: Page, sql: string) {
   await page.waitForTimeout(600);
 }
 
+async function setWorkspaceTabs(
+  page: Page,
+  tabs: Array<{ fileId: string; fileName: string; dialect: string; sql: string }>
+) {
+  await page.evaluate(async (items) => {
+    const win = window as unknown as {
+      __setSmartDiagramWorkspace?: (t: typeof items) => Promise<void>;
+    };
+    if (!win.__setSmartDiagramWorkspace) {
+      throw new Error('__setSmartDiagramWorkspace helper not registered');
+    }
+    await win.__setSmartDiagramWorkspace(items);
+  }, tabs);
+  await page.waitForTimeout(600);
+}
+
+async function loadProcedureSql(page: Page) {
+  await page.goto('/');
+  await expect(page.getByTestId('btn-parse-now')).toBeVisible();
+  await expect(page.getByTestId('btn-load-sample')).toHaveCount(0);
+  await expect(page.getByTestId('btn-load-workspace-sample')).toHaveCount(0);
+  await expect(page.getByTestId('btn-load-dialect-preset')).toHaveCount(0);
+
+  await setSqlInEditor(page, PROCEDURE_SQL);
+  await expect(page.getByTestId('active-object-name')).toContainText('P_EmpSyn_new_v250625', {
+    timeout: 15000,
+  });
+  await expect(page.getByTestId('flow-node').first()).toBeVisible({ timeout: 15000 });
+  // Give React Flow fitView animation a short moment to settle
+  await page.waitForTimeout(450);
+}
+
 test.describe('SmartDiagram E2E', () => {
   test('01 - Load real procedure.sql and render execution flow overview', async ({ page }) => {
-    await loadProcedureSample(page);
+    await loadProcedureSql(page);
 
     await expect(page.getByTestId('diagnostics-banner')).toHaveCount(0);
     const nodeCount = await page.getByTestId('flow-node').count();
@@ -44,7 +181,7 @@ test.describe('SmartDiagram E2E', () => {
   });
 
   test('02 - Click node opens Inspector and highlights line in Monaco', async ({ page }) => {
-    await loadProcedureSample(page);
+    await loadProcedureSql(page);
 
     // Click the EXEC P_EmpSyn_PlantControl_v25062501 node
     const execNode = page.locator('[data-testid="flow-node"][data-node-kind="exec"]').first();
@@ -65,7 +202,7 @@ test.describe('SmartDiagram E2E', () => {
   });
 
   test('03 - Collapse group and toggle noise filters without breaking flow', async ({ page }) => {
-    await loadProcedureSample(page);
+    await loadProcedureSql(page);
 
     const initialNodes = await page.getByTestId('flow-node').count();
 
@@ -98,7 +235,7 @@ test.describe('SmartDiagram E2E', () => {
   });
 
   test('04 - Focus mode by Linked Server highlights matching nodes and dims others', async ({ page }) => {
-    await loadProcedureSample(page);
+    await loadProcedureSql(page);
 
     await page.getByTestId('focus-select').selectOption('server:WVNFACESYNC');
     await page.waitForTimeout(350);
@@ -116,7 +253,7 @@ test.describe('SmartDiagram E2E', () => {
 
   test('05 - Trigger with INSERTED/DELETED, IF/ELSE, WHILE/BREAK, and TRY/CATCH', async ({ page }) => {
     await page.goto('/');
-    await expect(page.getByTestId('flow-node').first()).toBeVisible();
+    await expect(page.getByTestId('btn-parse-now')).toBeVisible();
 
     const triggerSql = `CREATE TRIGGER [dbo].[TR_Employees_Audit]
 ON [dbo].[co_employees]
@@ -184,7 +321,7 @@ END;`;
 
   test('06 - Syntax error displays clickable Diagnostics banner with line & column', async ({ page }) => {
     await page.goto('/');
-    await expect(page.getByTestId('flow-node').first()).toBeVisible();
+    await expect(page.getByTestId('btn-parse-now')).toBeVisible();
 
     await setSqlInEditor(
       page,
@@ -206,7 +343,7 @@ END`
   });
 
   test('07 - Data Lineage groups Local DB + Linked Servers and highlights table upstream/downstream', async ({ page }) => {
-    await loadProcedureSample(page);
+    await loadProcedureSql(page);
 
     await page.getByTestId('view-lineage').click();
     await expect(page.getByTestId('lineage-cluster').first()).toBeVisible({ timeout: 15000 });
@@ -229,7 +366,12 @@ END`
 
   test('08 - Multi-file workspace links EXEC & Trigger and supports Inline Expand', async ({ page }) => {
     await page.goto('/');
-    await page.getByTestId('btn-load-workspace-sample').click();
+    await expect(page.getByTestId('btn-parse-now')).toBeVisible();
+    await setWorkspaceTabs(page, [
+      { fileId: 'tab-main', fileName: 'P_EmpSyn_new_v250625.sql', dialect: 'tsql', sql: PROCEDURE_SQL },
+      { fileId: 'tab-plant', fileName: 'P_EmpSyn_PlantControl_v25062501.sql', dialect: 'tsql', sql: CHILD_PROC_SQL },
+      { fileId: 'tab-trigger', fileName: 'TR_co_employees_Audit.sql', dialect: 'tsql', sql: TRIGGER_SQL },
+    ]);
     await expect(page.getByTestId('workspace-tab')).toHaveCount(3, { timeout: 15000 });
     await expect(page.getByTestId('flow-node').first()).toBeVisible({ timeout: 15000 });
     await page.waitForTimeout(450);
@@ -251,7 +393,12 @@ END`
 
   test('09 - Drill-down from EXEC opens child tab with Breadcrumb navigation back', async ({ page }) => {
     await page.goto('/');
-    await page.getByTestId('btn-load-workspace-sample').click();
+    await expect(page.getByTestId('btn-parse-now')).toBeVisible();
+    await setWorkspaceTabs(page, [
+      { fileId: 'tab-main', fileName: 'P_EmpSyn_new_v250625.sql', dialect: 'tsql', sql: PROCEDURE_SQL },
+      { fileId: 'tab-plant', fileName: 'P_EmpSyn_PlantControl_v25062501.sql', dialect: 'tsql', sql: CHILD_PROC_SQL },
+      { fileId: 'tab-trigger', fileName: 'TR_co_employees_Audit.sql', dialect: 'tsql', sql: TRIGGER_SQL },
+    ]);
     await expect(page.getByTestId('workspace-tab')).toHaveCount(3, { timeout: 15000 });
     await expect(page.getByTestId('flow-node').first()).toBeVisible({ timeout: 15000 });
     await page.waitForTimeout(450);
@@ -277,7 +424,7 @@ END`
   });
 
   test('10 - Export Menu renders Mermaid diagram & Markdown CRUD Matrix modal', async ({ page }) => {
-    await loadProcedureSample(page);
+    await loadProcedureSql(page);
 
     await page.getByTestId('btn-export-menu').click();
     await page.getByTestId('export-mermaid-preview').click();
@@ -298,10 +445,11 @@ END`
 
   test('11 - PostgreSQL (PL/pgSQL) plugin parses $$ block, ELSIF, FOR loop, EXCEPTION & Trigger', async ({ page }) => {
     await page.goto('/');
-    await expect(page.getByTestId('flow-node').first()).toBeVisible();
+    await expect(page.getByTestId('btn-parse-now')).toBeVisible();
 
-    await page.getByTestId('dialect-select').selectOption('pgsql');
-    await page.getByTestId('btn-load-dialect-preset').click();
+    await setWorkspaceTabs(page, [
+      { fileId: 'tab-1', fileName: 'sync_employees_pg.sql', dialect: 'pgsql', sql: PGSQL_FIXTURE },
+    ]);
     await page.waitForTimeout(600);
 
     await expect(page.getByTestId('diagnostics-banner')).toHaveCount(0);
@@ -319,19 +467,21 @@ END`
 
   test('12 - MySQL and Oracle PL/SQL plugins parse routines, DBLink, Merge, and Dynamic SQL', async ({ page }) => {
     await page.goto('/');
-    await expect(page.getByTestId('flow-node').first()).toBeVisible();
+    await expect(page.getByTestId('btn-parse-now')).toBeVisible();
 
-    // First verify MySQL preset
-    await page.getByTestId('dialect-select').selectOption('mysql');
-    await page.getByTestId('btn-load-dialect-preset').click();
+    // First verify MySQL plugin
+    await setWorkspaceTabs(page, [
+      { fileId: 'tab-1', fileName: 'reconcile_orders_mysql.sql', dialect: 'mysql', sql: MYSQL_FIXTURE },
+    ]);
     await page.waitForTimeout(550);
     await expect(page.getByTestId('diagnostics-banner')).toHaveCount(0);
     await expect(page.getByTestId('active-object-name')).toContainText('sp_reconcile_orders');
     await expect(page.locator('[data-testid="flow-group"][data-group-kind="catchBlock"]')).toBeVisible();
 
-    // Then switch to Oracle preset & capture screenshot
-    await page.getByTestId('dialect-select').selectOption('oracle');
-    await page.getByTestId('btn-load-dialect-preset').click();
+    // Then switch to Oracle plugin & capture screenshot
+    await setWorkspaceTabs(page, [
+      { fileId: 'tab-1', fileName: 'pkg_hr_sync_oracle.sql', dialect: 'oracle', sql: ORACLE_FIXTURE },
+    ]);
     await page.waitForTimeout(550);
     await expect(page.getByTestId('diagnostics-banner')).toHaveCount(0);
     await expect(page.getByTestId('active-object-name')).toContainText('PKG_HR_SYNC.SP_SYNC_EMP');

@@ -2,7 +2,6 @@ import { useMemo } from 'react';
 import {
   ChevronsDownUp,
   ChevronsUpDown,
-  FileCode2,
   Filter,
   GitFork,
   Loader2,
@@ -38,7 +37,6 @@ export function Toolbar({ onFitView }: { onFitView: () => void }) {
     filters,
     focusedEntity,
     setViewMode,
-    loadSample,
     parseNow,
     toggleFilter,
     collapseAllGroups,
@@ -119,17 +117,6 @@ export function Toolbar({ onFitView }: { onFitView: () => void }) {
             Lineage
           </button>
         </div>
-
-        <button
-          type="button"
-          data-testid="btn-load-sample"
-          onClick={() => void loadSample()}
-          disabled={isLoading}
-          className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-200 border border-cyan-500/40 transition-colors cursor-pointer disabled:opacity-50"
-        >
-          <FileCode2 className="w-3.5 h-3.5" />
-          Load Sample
-        </button>
 
         <button
           type="button"

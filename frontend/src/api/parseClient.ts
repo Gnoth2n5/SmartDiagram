@@ -1,7 +1,5 @@
 import type {
   FlowGraphDocument,
-  SampleSqlResponse,
-  SampleWorkspaceResponse,
   SqlDialectDescriptor,
   WorkspaceFileInput,
   WorkspaceParseResult,
@@ -44,22 +42,6 @@ export async function parseWorkspace(
   }
 
   return (await response.json()) as WorkspaceParseResult;
-}
-
-export async function fetchSampleSql(): Promise<SampleSqlResponse> {
-  const response = await fetch('/api/sample');
-  if (!response.ok) {
-    throw new Error(`Failed to load sample (${response.status})`);
-  }
-  return (await response.json()) as SampleSqlResponse;
-}
-
-export async function fetchSampleWorkspace(): Promise<SampleWorkspaceResponse> {
-  const response = await fetch('/api/sample-workspace');
-  if (!response.ok) {
-    throw new Error(`Failed to load sample workspace (${response.status})`);
-  }
-  return (await response.json()) as SampleWorkspaceResponse;
 }
 
 export async function fetchDialects(): Promise<SqlDialectDescriptor[]> {

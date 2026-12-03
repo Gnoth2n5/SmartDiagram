@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { FolderGit2, Plus, Sparkles, Wand2, X } from 'lucide-react';
+import { Plus, Wand2, X } from 'lucide-react';
 import { useDiagramStore } from '../store/useDiagramStore';
 
 const DIALECT_OPTIONS = [
@@ -20,8 +20,6 @@ export function WorkspaceTabs() {
     renameTab,
     setDialect,
     autoDetectDialect,
-    loadDialectPreset,
-    loadSampleWorkspace,
   } = useDiagramStore();
 
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -132,31 +130,7 @@ export function WorkspaceTabs() {
             <Wand2 className="w-3 h-3 text-cyan-400" />
             Auto
           </button>
-
-          {dialect !== 'tsql' && (
-            <button
-              type="button"
-              data-testid="btn-load-dialect-preset"
-              onClick={() => void loadDialectPreset(dialect)}
-              title="Load sample snippet for selected dialect"
-              className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 border border-indigo-500/40 cursor-pointer"
-            >
-              <Sparkles className="w-3 h-3" />
-              Preset
-            </button>
-          )}
         </div>
-
-        <button
-          type="button"
-          data-testid="btn-load-workspace-sample"
-          onClick={() => void loadSampleWorkspace()}
-          title="Load 3-tab Employee Sync workspace (Main Proc + Child Proc + Trigger)"
-          className="flex items-center gap-1 px-2 py-0.5 rounded bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 border border-violet-500/40 cursor-pointer shrink-0"
-        >
-          <FolderGit2 className="w-3 h-3" />
-          Multi-File Demo
-        </button>
       </div>
     </div>
   );
