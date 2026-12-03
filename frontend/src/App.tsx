@@ -7,15 +7,15 @@ import { InspectorPanel } from './components/InspectorPanel';
 import { useDiagramStore } from './store/useDiagramStore';
 
 export default function App() {
-  const parseNow = useDiagramStore((s) => s.parseNow);
+  const initWorkspace = useDiagramStore((s) => s.initWorkspace);
   const [editorWidthPct, setEditorWidthPct] = useState(37);
   const [fitTrigger, setFitTrigger] = useState(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
 
   useEffect(() => {
-    void parseNow(true);
-  }, [parseNow]);
+    void initWorkspace();
+  }, [initWorkspace]);
 
   useEffect(() => {
     const onMouseMove = (e: MouseEvent) => {

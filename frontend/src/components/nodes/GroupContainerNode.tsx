@@ -50,6 +50,16 @@ const GROUP_STYLES: Record<FlowGroupKind, { border: string; headerBg: string; ba
     headerBg: 'bg-slate-800/80 border-slate-700 text-slate-200',
     badge: 'bg-slate-700 text-slate-200',
   },
+  expandedExec: {
+    border: 'border-violet-500/70 border-dashed bg-violet-950/20',
+    headerBg: 'bg-violet-950/80 border-violet-500/40 text-violet-200',
+    badge: 'bg-violet-500/25 text-violet-300',
+  },
+  expandedTrigger: {
+    border: 'border-fuchsia-500/70 border-dashed bg-fuchsia-950/20',
+    headerBg: 'bg-fuchsia-950/80 border-fuchsia-500/40 text-fuchsia-200',
+    badge: 'bg-fuchsia-500/25 text-fuchsia-300',
+  },
 };
 
 export function GroupContainerNode({ data, selected }: NodeProps) {

@@ -5,6 +5,8 @@ import Editor, { loader, type OnMount } from '@monaco-editor/react';
 import { AlertTriangle, Link2, Link2Off } from 'lucide-react';
 import { useDiagramStore } from '../store/useDiagramStore';
 
+import { WorkspaceTabs } from './WorkspaceTabs';
+
 // Configure Monaco offline so Vite serves workers locally with zero CDN dependency
 (self as unknown as { MonacoEnvironment: monaco.Environment }).MonacoEnvironment = {
   getWorker: () => new editorWorker(),
@@ -14,6 +16,7 @@ loader.config({ monaco });
 export function SqlEditorPane() {
   const {
     sqlText,
+    dialect,
     document,
     syncCursorToDiagram,
     jumpToLineRequest,
@@ -113,7 +116,8 @@ export function SqlEditorPane() {
 
   return (
     <div className="h-full flex flex-col bg-slate-950 border-r border-slate-800">
-      <div className="h-9 shrink-0 px-3 bg-slate-900/80 border-b border-slate-800 flex items-center justify-between text-xs">
+      <WorkspaceTabs />
+      <div className="h-8 shrink-0 px-3 bg-slate-900/60 border-b border-slate-800 flex items-center justify-between text-xs">
         <div className="flex items-center gap-2 text-slate-300 font-medium">
           <span>SQL Editor</span>
           {document?.objects?.[0] && (
@@ -145,7 +149,7 @@ export function SqlEditorPane() {
       <div className="flex-1 min-h-0">
         <Editor
           height="100%"
-          language="sql"
+          language={dialect === 'pgsql' ? 'pgsql' : dialect === 'mysql' ? 'mysql' : 'sql'}
           theme="vs-dark"
           value={sqlText}
           onChange={(val) => setSqlText(val ?? '')}

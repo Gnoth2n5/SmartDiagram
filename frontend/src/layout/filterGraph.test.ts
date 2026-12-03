@@ -118,6 +118,7 @@ function makeDoc(): FlowGraphDocument {
       tableCount: 1,
       commentedBlockCount: 0,
     },
+    lineage: null,
   };
 }
 

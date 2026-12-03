@@ -14,15 +14,133 @@ import { useDiagramStore } from '../store/useDiagramStore';
 export function InspectorPanel() {
   const {
     document,
+    workspaceResult,
     selectedNodeId,
     selectedGroupId,
+    selectedLineageTableId,
+    selectedLineageEdge,
     selectNode,
+    selectLineageTable,
     requestJumpToLine,
     setFocusedEntity,
   } = useDiagramStore();
   const [copied, setCopied] = useState(false);
 
   if (!document) return null;
+
+  const lineage = document.lineage ?? workspaceResult?.globalLineage ?? null;
+
+  if (selectedLineageTableId && lineage) {
+    const tbl = lineage.tables.find((t) => t.id === selectedLineageTableId);
+    if (tbl) {
+      const touchingNodes = document.nodes.filter((n) =>
+        n.tables.some((t) => t.tableName.toLowerCase() === tbl.tableName.toLowerCase())
+      );
+      return (
+        <aside
+          data-testid="inspector-panel"
+          className="w-[360px] shrink-0 h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden"
+        >
+          <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-400">
+                Lineage Table
+              </div>
+              <div className="text-sm font-semibold text-slate-100 truncate" title={tbl.fullName}>
+                {tbl.tableName}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => selectLineageTable(null)}
+              className="p-1 rounded hover:bg-slate-800 text-slate-400 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="p-3.5 space-y-3 overflow-y-auto text-xs flex-1">
+            <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
+              <div className="text-[11px] text-slate-400">Full Name</div>
+              <div className="font-mono text-slate-100 break-all">{tbl.fullName}</div>
+              <div className="flex flex-wrap gap-1 pt-1">
+                {tbl.operations.map((op) => (
+                  <span key={op} className="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 text-[10px] uppercase font-bold">
+                    {op}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-slate-400">
+                SQL Steps Touching Table ({touchingNodes.length})
+              </div>
+              <div className="space-y-1">
+                {touchingNodes.map((n) => (
+                  <button
+                    key={n.id}
+                    type="button"
+                    onClick={() => requestJumpToLine(n.span.startLine, n.span.endLine)}
+                    className="w-full text-left px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 hover:border-cyan-500/40 flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <span className="truncate text-slate-200">
+                      <strong className="uppercase text-[10px] text-cyan-400 mr-1.5">{n.kind}</strong>
+                      {n.label}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-400 shrink-0">L{n.span.startLine}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </aside>
+      );
+    }
+  }
+
+  if (selectedLineageEdge && lineage) {
+    const src = lineage.tables.find((t) => t.id === selectedLineageEdge.sourceTableId);
+    const dst = lineage.tables.find((t) => t.id === selectedLineageEdge.targetTableId);
+    return (
+      <aside
+        data-testid="inspector-panel"
+        className="w-[360px] shrink-0 h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden"
+      >
+        <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
+              Data Flow ({selectedLineageEdge.operation})
+            </div>
+            <div className="text-sm font-semibold text-slate-100 truncate">
+              {src?.tableName} → {dst?.tableName}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => selectLineageTable(null)}
+            className="p-1 rounded hover:bg-slate-800 text-slate-400 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <div className="p-3.5 space-y-2 text-xs">
+          <div className="text-[11px] text-slate-400">Occurrences ({selectedLineageEdge.lineNumbers.length})</div>
+          <div className="flex flex-wrap gap-1.5">
+            {selectedLineageEdge.lineNumbers.map((line) => (
+              <button
+                key={line}
+                type="button"
+                onClick={() => requestJumpToLine(line, line)}
+                className="px-2 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 font-mono cursor-pointer"
+              >
+                L{line}
+              </button>
+            ))}
+          </div>
+        </div>
+      </aside>
+    );
+  }
 
   const selectedNode = selectedNodeId
     ? document.nodes.find((n) => n.id === selectedNodeId)

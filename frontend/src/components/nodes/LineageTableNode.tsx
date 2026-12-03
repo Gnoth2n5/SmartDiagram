@@ -1,0 +1,69 @@
+import { Handle, Position, type NodeProps } from '@xyflow/react';
+import { Table2 } from 'lucide-react';
+import type { TableOperation } from '../../types/flowGraph';
+import type { LineageNodeData } from '../../layout/lineageLayout';
+
+const OP_BADGES: Record<TableOperation, { label: string; cls: string }> = {
+  read: { label: 'R', cls: 'bg-slate-700/80 text-slate-200 border-slate-500/50' },
+  insert: { label: 'I', cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' },
+  update: { label: 'U', cls: 'bg-sky-500/20 text-sky-300 border-sky-500/40' },
+  delete: { label: 'D', cls: 'bg-rose-500/20 text-rose-300 border-rose-500/40' },
+  merge: { label: 'M', cls: 'bg-teal-500/20 text-teal-300 border-teal-500/40' },
+};
+
+export function LineageTableNode({ data, selected }: NodeProps) {
+  const payload = data as Extract<LineageNodeData, { itemType: 'lineageTable' }>;
+  const { table, isFocused, isDimmed } = payload;
+
+  return (
+    <div
+      data-testid="lineage-table"
+      data-table-name={table.tableName}
+      data-dimmed={isDimmed ? 'true' : 'false'}
+      data-focused={isFocused ? 'true' : 'false'}
+      className={[
+        'w-full h-full rounded-lg bg-slate-900/95 border border-slate-700 px-3 py-2 shadow-md flex flex-col justify-between transition-all select-none',
+        selected || isFocused ? 'ring-2 ring-cyan-400 border-cyan-400' : '',
+        isDimmed ? 'opacity-20' : '',
+      ].join(' ')}
+    >
+      <Handle type="target" position={Position.Left} className="!w-2 !h-2 !bg-slate-400 !border-slate-900" />
+
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Table2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+          <span className="text-xs font-semibold text-slate-100 truncate" title={table.fullName}>
+            {table.tableName}
+          </span>
+        </div>
+        <span className="text-[10px] font-mono text-slate-400 shrink-0">{table.referenceCount}x</span>
+      </div>
+
+      <div className="flex items-center justify-between gap-1.5">
+        <div className="flex items-center gap-1">
+          {table.operations.map((op) => {
+            const b = OP_BADGES[op];
+            return (
+              <span
+                key={op}
+                className={`px-1.5 py-0.2 rounded border text-[10px] font-bold ${b.cls}`}
+              >
+                {b.label}
+              </span>
+            );
+          })}
+          {table.isVirtualTriggerTable && (
+            <span className="px-1 py-0.2 rounded bg-fuchsia-500/20 text-fuchsia-300 text-[9px] font-bold">
+              VIRTUAL
+            </span>
+          )}
+        </div>
+        <span className="text-[10px] text-slate-500 truncate max-w-[95px]" title={table.schema ?? ''}>
+          {table.schema ?? ''}
+        </span>
+      </div>
+
+      <Handle type="source" position={Position.Right} className="!w-2 !h-2 !bg-slate-400 !border-slate-900" />
+    </div>
+  );
+}

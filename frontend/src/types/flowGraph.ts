@@ -90,7 +90,9 @@ export type FlowEdgeKind =
   | 'loopBack'
   | 'breakExit'
   | 'catchBranch'
-  | 'returnExit';
+  | 'returnExit'
+  | 'execCall'
+  | 'triggerFire';
 
 export interface FlowEdge {
   id: string;
@@ -109,7 +111,9 @@ export type FlowGroupKind =
   | 'ifFalse'
   | 'whileLoop'
   | 'tryBlock'
-  | 'catchBlock';
+  | 'catchBlock'
+  | 'expandedExec'
+  | 'expandedTrigger';
 
 export interface FlowGroup {
   id: string;
@@ -157,6 +161,45 @@ export interface ParseMetrics {
   commentedBlockCount: number;
 }
 
+export type LineageClusterKind = 'local' | 'server' | 'database';
+
+export interface LineageCluster {
+  id: string;
+  name: string;
+  kind: LineageClusterKind;
+  tableCount: number;
+}
+
+export interface LineageTableNode {
+  id: string;
+  fullName: string;
+  tableName: string;
+  server: string | null;
+  database: string | null;
+  schema: string | null;
+  clusterId: string;
+  operations: TableOperation[];
+  referenceCount: number;
+  isTempTable: boolean;
+  isVirtualTriggerTable: boolean;
+}
+
+export interface LineageEdge {
+  id: string;
+  sourceTableId: string;
+  targetTableId: string;
+  operation: TableOperation;
+  stepCount: number;
+  sourceNodeIds: string[];
+  lineNumbers: number[];
+}
+
+export interface DataLineageGraph {
+  clusters: LineageCluster[];
+  tables: LineageTableNode[];
+  edges: LineageEdge[];
+}
+
 export interface FlowGraphDocument {
   dialect: string;
   objects: SqlObjectSummary[];
@@ -167,6 +210,7 @@ export interface FlowGraphDocument {
   commentedBlocks: CommentedBlockInfo[];
   diagnostics: DiagnosticItem[];
   metrics: ParseMetrics;
+  lineage: DataLineageGraph | null;
 }
 
 export interface SqlDialectDescriptor {
@@ -179,4 +223,43 @@ export interface SampleSqlResponse {
   name: string;
   dialect: string;
   sql: string;
+}
+
+export type CrossObjectLinkKind = 'execCall' | 'triggerFire';
+
+export interface WorkspaceFileInput {
+  fileId: string;
+  fileName: string;
+  dialect: string;
+  sql: string;
+}
+
+export interface CrossObjectLink {
+  linkId: string;
+  kind: CrossObjectLinkKind;
+  sourceFileId: string;
+  sourceNodeId: string;
+  targetFileId: string;
+  targetObjectId: string;
+  targetObjectName: string;
+  triggerTable: string | null;
+  triggerEvents: string[] | null;
+}
+
+export interface WorkspaceFileResult {
+  fileId: string;
+  fileName: string;
+  dialect: string;
+  document: FlowGraphDocument;
+}
+
+export interface WorkspaceParseResult {
+  files: WorkspaceFileResult[];
+  links: CrossObjectLink[];
+  globalLineage: DataLineageGraph;
+}
+
+export interface SampleWorkspaceResponse {
+  name: string;
+  files: WorkspaceFileInput[];
 }

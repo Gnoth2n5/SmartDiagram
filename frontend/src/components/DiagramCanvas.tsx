@@ -12,49 +12,94 @@ import {
 } from '@xyflow/react';
 import { filterAndContractGraph } from '../layout/filterGraph';
 import { layoutFilteredGraph, type DiagramNodeData } from '../layout/elkLayout';
+import { layoutLineageGraph, type LineageNodeData } from '../layout/lineageLayout';
 import { useDiagramStore } from '../store/useDiagramStore';
-import type { FlowGroup, FlowNode } from '../types/flowGraph';
+import type { FlowGroup, FlowNode, LineageEdge } from '../types/flowGraph';
 import { StatementNode } from './nodes/StatementNode';
 import { DecisionNode } from './nodes/DecisionNode';
 import { GroupContainerNode } from './nodes/GroupContainerNode';
 import { TerminalNode } from './nodes/TerminalNode';
+import { LineageClusterNode } from './nodes/LineageClusterNode';
+import { LineageTableNode } from './nodes/LineageTableNode';
 
 const nodeTypes = {
   statement: StatementNode,
   decision: DecisionNode,
   groupContainer: GroupContainerNode,
   terminal: TerminalNode,
+  lineageCluster: LineageClusterNode,
+  lineageTable: LineageTableNode,
 };
+
+type AnyNodeData = DiagramNodeData | LineageNodeData;
 
 export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
   const {
     document,
+    workspaceResult,
+    viewMode,
     filters,
     collapsedGroupIds,
     focusedEntity,
     selectedNodeId,
     selectedGroupId,
+    selectedLineageTableId,
     fitViewSeq,
     error,
     selectNode,
     selectGroup,
+    selectLineageTable,
+    selectLineageEdge,
   } = useDiagramStore();
 
   const { fitView } = useReactFlow();
-  const [rfNodes, setRfNodes] = useState<Node<DiagramNodeData>[]>([]);
+  const [rfNodes, setRfNodes] = useState<Node<AnyNodeData>[]>([]);
   const [rfEdges, setRfEdges] = useState<Edge[]>([]);
   const [layoutSeq, setLayoutSeq] = useState(0);
-  const lastFittedDocRef = useRef<unknown>(null);
+  const lastFittedKeyRef = useRef<string>('');
   const lastFitTriggerRef = useRef(fitTrigger);
   const lastFitSeqRef = useRef(fitViewSeq);
 
+  const activeLineage = useMemo(() => {
+    if (!document) return workspaceResult?.globalLineage ?? null;
+    return document.lineage ?? workspaceResult?.globalLineage ?? null;
+  }, [document, workspaceResult]);
+
   const filtered = useMemo(() => {
-    if (!document) return null;
+    if (!document || viewMode !== 'execution') return null;
     return filterAndContractGraph(document, filters, collapsedGroupIds);
-  }, [document, filters, collapsedGroupIds]);
+  }, [document, viewMode, filters, collapsedGroupIds]);
 
   useEffect(() => {
     let cancelled = false;
+
+    if (viewMode === 'lineage') {
+      if (!activeLineage) {
+        setRfNodes([]);
+        setRfEdges([]);
+        return;
+      }
+
+      void layoutLineageGraph(activeLineage, selectedLineageTableId)
+        .then(({ nodes, edges }) => {
+          if (cancelled) return;
+          setRfNodes(nodes as Node<AnyNodeData>[]);
+          setRfEdges(edges);
+          const fitKey = `lineage:${document?.objects[0]?.id ?? 'ws'}:${activeLineage.tables.length}`;
+          if (lastFittedKeyRef.current !== fitKey) {
+            lastFittedKeyRef.current = fitKey;
+            setLayoutSeq((s) => s + 1);
+          }
+        })
+        .catch((err) => {
+          console.error('Lineage ELK layout failed:', err);
+        });
+
+      return () => {
+        cancelled = true;
+      };
+    }
+
     if (!filtered) {
       setRfNodes([]);
       setRfEdges([]);
@@ -98,10 +143,11 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
           ...n,
           selected: n.id === selectedNodeId || n.id === selectedGroupId,
         }));
-        setRfNodes(withSelection);
+        setRfNodes(withSelection as Node<AnyNodeData>[]);
         setRfEdges(edges);
-        if (lastFittedDocRef.current !== document) {
-          lastFittedDocRef.current = document;
+        const fitKey = `exec:${document?.objects[0]?.id ?? 'doc'}:${document?.metrics.nodeCount ?? 0}`;
+        if (lastFittedKeyRef.current !== fitKey) {
+          lastFittedKeyRef.current = fitKey;
           setLayoutSeq((s) => s + 1);
         }
       })
@@ -112,9 +158,18 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     return () => {
       cancelled = true;
     };
-  }, [filtered, collapsedGroupIds, focusedEntity, document, selectedNodeId, selectedGroupId]);
+  }, [
+    viewMode,
+    activeLineage,
+    selectedLineageTableId,
+    filtered,
+    collapsedGroupIds,
+    focusedEntity,
+    document,
+    selectedNodeId,
+    selectedGroupId,
+  ]);
 
-  // Fit view only AFTER ELK layout finishes for a new document or explicit Fit trigger
   useEffect(() => {
     if (rfNodes.length === 0) return;
     const triggerChanged =
@@ -136,15 +191,26 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
         edges={rfEdges}
         nodeTypes={nodeTypes}
         onNodeClick={(_, node) => {
-          const data = node.data as DiagramNodeData;
-          if (data.itemType === 'group') {
+          const data = node.data as AnyNodeData;
+          if (data.itemType === 'lineageTable') {
+            selectLineageTable(node.id);
+          } else if (data.itemType === 'lineageCluster') {
+            selectLineageTable(null);
+          } else if (data.itemType === 'group') {
             selectGroup(node.id, true);
           } else {
             selectNode(node.id, true);
           }
         }}
+        onEdgeClick={(_, edge) => {
+          const le = (edge.data as { lineageEdge?: LineageEdge } | undefined)?.lineageEdge;
+          if (le) {
+            selectLineageEdge(le);
+          }
+        }}
         onPaneClick={() => {
           selectNode(null, false);
+          selectLineageTable(null);
         }}
         minZoom={0.04}
         maxZoom={2}
@@ -157,8 +223,10 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
           pannable
           zoomable
           nodeColor={(node) => {
-            const d = node.data as DiagramNodeData | undefined;
+            const d = node.data as AnyNodeData | undefined;
             if (!d) return '#334155';
+            if (d.itemType === 'lineageCluster') return '#1e1b4b';
+            if (d.itemType === 'lineageTable') return '#0ea5e9';
             if (d.itemType === 'group') return '#1e293b';
             switch (d.flowNode.kind) {
               case 'insert':
@@ -178,23 +246,33 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
           }}
         />
         <Panel position="top-left">
-          <div className="px-2.5 py-1 rounded-md bg-slate-900/90 border border-slate-800 text-[11px] text-slate-300 flex items-center gap-3 shadow">
-            <span className="flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-emerald-400" /> INSERT
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-sky-400" /> UPDATE
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-rose-400" /> DELETE
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-amber-400" /> IF/WHILE
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-violet-400" /> EXEC
-            </span>
-          </div>
+          {viewMode === 'execution' ? (
+            <div className="px-2.5 py-1 rounded-md bg-slate-900/90 border border-slate-800 text-[11px] text-slate-300 flex items-center gap-3 shadow">
+              <span className="flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-emerald-400" /> INSERT
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-sky-400" /> UPDATE
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-rose-400" /> DELETE
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-amber-400" /> IF/WHILE
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-violet-400" /> EXEC
+              </span>
+            </div>
+          ) : (
+            <div className="px-2.5 py-1 rounded-md bg-slate-900/90 border border-slate-800 text-[11px] text-slate-300 flex items-center gap-3 shadow">
+              <span className="font-semibold text-indigo-300">Data Lineage</span>
+              <span className="text-slate-400">R Read</span>
+              <span className="text-emerald-300">I Insert</span>
+              <span className="text-sky-300">U Update</span>
+              <span className="text-rose-300">D Delete</span>
+            </div>
+          )}
         </Panel>
       </ReactFlow>
 
@@ -207,7 +285,9 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
       {!error && document && rfNodes.length === 0 && (
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
           <div className="px-4 py-3 rounded-xl bg-slate-900/90 border border-slate-800 text-sm text-slate-400">
-            Enter T-SQL on the left or click <strong className="text-cyan-300">Load Sample</strong> to visualize the execution flow.
+            {viewMode === 'lineage'
+              ? 'No table data flow detected in this script.'
+              : 'Enter SQL on the left or click Load Sample to visualize the execution flow.'}
           </div>
         </div>
       )}

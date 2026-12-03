@@ -4,7 +4,9 @@ import {
   ChevronsUpDown,
   FileCode2,
   Filter,
+  GitFork,
   Loader2,
+  Network,
   Play,
   Sparkles,
   X,
@@ -30,9 +32,11 @@ export function Toolbar({ onFitView }: { onFitView: () => void }) {
   const {
     dialect,
     document,
+    viewMode,
     isLoading,
     filters,
     focusedEntity,
+    setViewMode,
     loadSample,
     parseNow,
     toggleFilter,
@@ -83,6 +87,37 @@ export function Toolbar({ onFitView }: { onFitView: () => void }) {
         <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-slate-800 text-cyan-300 border border-slate-700 uppercase">
           {dialect}
         </span>
+
+        <div className="flex items-center rounded-md bg-slate-950 border border-slate-700 p-0.5">
+          <button
+            type="button"
+            data-testid="view-execution"
+            onClick={() => setViewMode('execution')}
+            className={[
+              'flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors',
+              viewMode === 'execution'
+                ? 'bg-cyan-600/30 text-cyan-200 border border-cyan-500/40'
+                : 'text-slate-400 hover:text-slate-200',
+            ].join(' ')}
+          >
+            <GitFork className="w-3 h-3" />
+            Flow
+          </button>
+          <button
+            type="button"
+            data-testid="view-lineage"
+            onClick={() => setViewMode('lineage')}
+            className={[
+              'flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors',
+              viewMode === 'lineage'
+                ? 'bg-indigo-600/30 text-indigo-200 border border-indigo-500/40'
+                : 'text-slate-400 hover:text-slate-200',
+            ].join(' ')}
+          >
+            <Network className="w-3 h-3" />
+            Lineage
+          </button>
+        </div>
 
         <button
           type="button"
