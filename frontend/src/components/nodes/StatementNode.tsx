@@ -1,0 +1,98 @@
+import { Handle, Position, type NodeProps } from '@xyflow/react';
+import type { FlowNodeKind } from '../../types/flowGraph';
+import type { DiagramNodeData } from '../../layout/elkLayout';
+
+interface KindStyle {
+  badge: string;
+  badgeBg: string;
+  accent: string;
+  dashed?: boolean;
+}
+
+const KIND_STYLES: Record<FlowNodeKind, KindStyle> = {
+  insert: { badge: 'INSERT', badgeBg: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40', accent: 'border-l-emerald-500' },
+  update: { badge: 'UPDATE', badgeBg: 'bg-sky-500/20 text-sky-300 border-sky-500/40', accent: 'border-l-sky-500' },
+  delete: { badge: 'DELETE', badgeBg: 'bg-rose-500/20 text-rose-300 border-rose-500/40', accent: 'border-l-rose-500' },
+  merge: { badge: 'MERGE', badgeBg: 'bg-teal-500/20 text-teal-300 border-teal-500/40', accent: 'border-l-teal-500' },
+  select: { badge: 'SELECT', badgeBg: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40', accent: 'border-l-cyan-500' },
+  exec: { badge: 'EXEC', badgeBg: 'bg-violet-500/20 text-violet-300 border-violet-500/40', accent: 'border-l-violet-500' },
+  transaction: { badge: 'TRAN', badgeBg: 'bg-orange-500/20 text-orange-300 border-orange-500/40', accent: 'border-l-orange-500' },
+  return: { badge: 'RETURN', badgeBg: 'bg-purple-500/20 text-purple-300 border-purple-500/40', accent: 'border-l-purple-500' },
+  throw: { badge: 'THROW', badgeBg: 'bg-red-500/20 text-red-300 border-red-500/40', accent: 'border-l-red-500' },
+  cursor: { badge: 'CURSOR', badgeBg: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40', accent: 'border-l-indigo-500' },
+  ddl: { badge: 'DDL', badgeBg: 'bg-amber-500/20 text-amber-300 border-amber-500/40', accent: 'border-l-amber-500' },
+  print: { badge: 'PRINT', badgeBg: 'bg-slate-600/30 text-slate-300 border-slate-500/40', accent: 'border-l-slate-500' },
+  set: { badge: 'SET', badgeBg: 'bg-slate-600/30 text-slate-300 border-slate-500/40', accent: 'border-l-slate-500' },
+  waitfor: { badge: 'WAITFOR', badgeBg: 'bg-slate-600/30 text-slate-300 border-slate-500/40', accent: 'border-l-slate-500' },
+  declare: { badge: 'DECLARE', badgeBg: 'bg-slate-600/30 text-slate-300 border-slate-500/40', accent: 'border-l-slate-500' },
+  commentedBlock: {
+    badge: 'COMMENTED',
+    badgeBg: 'bg-zinc-700/40 text-zinc-300 border-zinc-500/40',
+    accent: 'border-l-zinc-500',
+    dashed: true,
+  },
+  ifCondition: { badge: 'IF', badgeBg: 'bg-amber-500/20 text-amber-300 border-amber-500/40', accent: 'border-l-amber-500' },
+  whileCondition: { badge: 'WHILE', badgeBg: 'bg-amber-500/20 text-amber-300 border-amber-500/40', accent: 'border-l-amber-500' },
+  start: { badge: 'START', badgeBg: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40', accent: 'border-l-emerald-500' },
+  end: { badge: 'END', badgeBg: 'bg-slate-600/30 text-slate-300 border-slate-500/40', accent: 'border-l-slate-500' },
+  triggerEntry: { badge: 'TRIGGER', badgeBg: 'bg-fuchsia-500/20 text-fuchsia-300 border-fuchsia-500/40', accent: 'border-l-fuchsia-500' },
+  other: { badge: 'STEP', badgeBg: 'bg-slate-600/30 text-slate-300 border-slate-500/40', accent: 'border-l-slate-500' },
+};
+
+export function StatementNode({ data, selected }: NodeProps) {
+  const payload = data as Extract<DiagramNodeData, { itemType: 'node' }>;
+  const { flowNode, isDimmed, isFocused } = payload;
+  const style = KIND_STYLES[flowNode.kind] ?? KIND_STYLES.other;
+  const qualifier = flowNode.targetTable?.server ?? flowNode.targetTable?.database;
+
+  return (
+    <div
+      data-testid="flow-node"
+      data-node-id={flowNode.id}
+      data-node-kind={flowNode.kind}
+      data-dimmed={isDimmed ? 'true' : 'false'}
+      data-focused={isFocused ? 'true' : 'false'}
+      className={[
+        'w-full h-full rounded-lg bg-slate-900/95 border border-slate-700/80 border-l-4 px-3 py-2 shadow-md transition-all flex flex-col justify-between select-none',
+        style.accent,
+        style.dashed ? 'border-dashed opacity-80' : '',
+        selected ? 'ring-2 ring-cyan-400 border-cyan-400 shadow-cyan-500/20' : '',
+        isFocused ? 'ring-2 ring-cyan-400 shadow-lg shadow-cyan-500/25' : '',
+        isDimmed ? 'opacity-20' : '',
+      ].join(' ')}
+    >
+      <Handle type="target" position={Position.Top} className="!w-2 !h-2 !bg-slate-400 !border-slate-900" />
+
+      <div className="flex items-center justify-between gap-1.5 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className={`px-1.5 py-0.5 text-[10px] font-bold tracking-wide rounded border shrink-0 ${style.badgeBg}`}>
+            {style.badge}
+          </span>
+          {qualifier && (
+            <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 truncate max-w-[115px]">
+              {qualifier}
+            </span>
+          )}
+          {flowNode.details?.isDynamicSql && (
+            <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0">
+              DYN
+            </span>
+          )}
+        </div>
+        <span className="text-[10px] font-mono text-slate-400 shrink-0">
+          L{flowNode.span.startLine}
+        </span>
+      </div>
+
+      <div className="text-xs font-semibold text-slate-100 truncate mt-1" title={flowNode.label}>
+        {flowNode.label}
+      </div>
+
+      <div className="text-[11px] text-slate-400 truncate" title={flowNode.subtitle ?? flowNode.leadingComment ?? ''}>
+        {flowNode.subtitle ?? flowNode.leadingComment ?? '\u00A0'}
+      </div>
+
+      <Handle type="source" position={Position.Bottom} className="!w-2 !h-2 !bg-slate-400 !border-slate-900" />
+    </div>
+  );
+}

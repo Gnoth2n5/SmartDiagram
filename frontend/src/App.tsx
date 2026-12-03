@@ -1,3 +1,66 @@
+import { useEffect, useRef, useState } from 'react';
+import { ReactFlowProvider } from '@xyflow/react';
+import { Toolbar } from './components/Toolbar';
+import { SqlEditorPane } from './components/SqlEditorPane';
+import { DiagramCanvas } from './components/DiagramCanvas';
+import { InspectorPanel } from './components/InspectorPanel';
+import { useDiagramStore } from './store/useDiagramStore';
+
 export default function App() {
-  return <div className="h-screen w-screen bg-slate-950 text-slate-100">SmartDiagram</div>;
+  const parseNow = useDiagramStore((s) => s.parseNow);
+  const [editorWidthPct, setEditorWidthPct] = useState(37);
+  const [fitTrigger, setFitTrigger] = useState(0);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const draggingRef = useRef(false);
+
+  useEffect(() => {
+    void parseNow(true);
+  }, [parseNow]);
+
+  useEffect(() => {
+    const onMouseMove = (e: MouseEvent) => {
+      if (!draggingRef.current || !containerRef.current) return;
+      const rect = containerRef.current.getBoundingClientRect();
+      const pct = ((e.clientX - rect.left) / rect.width) * 100;
+      setEditorWidthPct(Math.max(20, Math.min(65, pct)));
+    };
+    const onMouseUp = () => {
+      draggingRef.current = false;
+    };
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, []);
+
+  return (
+    <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden">
+      <Toolbar onFitView={() => setFitTrigger((c) => c + 1)} />
+
+      <div ref={containerRef} className="flex-1 min-h-0 flex overflow-hidden">
+        <div style={{ width: `${editorWidthPct}%` }} className="h-full shrink-0 min-w-[240px]">
+          <SqlEditorPane />
+        </div>
+
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          onMouseDown={() => {
+            draggingRef.current = true;
+          }}
+          className="w-1.5 h-full bg-slate-900 hover:bg-cyan-500/60 border-x border-slate-800 cursor-col-resize shrink-0 transition-colors"
+        />
+
+        <div className="flex-1 min-w-0 h-full">
+          <ReactFlowProvider>
+            <DiagramCanvas fitTrigger={fitTrigger} />
+          </ReactFlowProvider>
+        </div>
+
+        <InspectorPanel />
+      </div>
+    </div>
+  );
 }
