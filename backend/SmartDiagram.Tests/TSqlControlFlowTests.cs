@@ -284,4 +284,64 @@ public class TSqlControlFlowTests
             Assert.True(d.Column >= 1);
         });
     }
+
+    [Fact]
+    public void UpdateWithAlias_ShadowedInWhereSubquery_ResolvesOuterFromTarget()
+    {
+        const string sql = """
+            UPDATE b
+            SET b.PlantID = a.plant, b.LaborType = a.labor_type
+            FROM dbo.SrcEmp a
+            INNER JOIN dbo.TargetEmp b ON a.emplid = b.EmpNo
+            WHERE batch_id IN (
+                SELECT MAX(batch_id) FROM dbo.SrcEmp b
+            ) AND plant IS NOT NULL;
+            """;
+
+        var doc = _parser.Parse(sql);
+
+        Assert.Empty(doc.Diagnostics);
+        var upd = doc.Nodes.Single(n => n.Kind == FlowNodeKind.Update);
+        Assert.NotNull(upd.TargetTable);
+        Assert.Equal("TargetEmp", upd.TargetTable!.TableName);
+        Assert.Equal(TableOperation.Update, upd.TargetTable.Operation);
+
+        Assert.Contains(upd.Tables, t => t.TableName == "SrcEmp" && t.Operation == TableOperation.Read);
+        Assert.DoesNotContain(upd.Tables, t => t.TableName == "SrcEmp" && t.Operation == TableOperation.Update);
+
+        Assert.NotNull(doc.Lineage);
+        var srcTbl = doc.Lineage!.Tables.Single(t => t.TableName == "SrcEmp");
+        var dstTbl = doc.Lineage.Tables.Single(t => t.TableName == "TargetEmp");
+        Assert.Contains(doc.Lineage.Edges, e =>
+            e.SourceTableId == srcTbl.Id &&
+            e.TargetTableId == dstTbl.Id &&
+            e.Operation == TableOperation.Update);
+        Assert.True(srcTbl.SelfOperations is null || srcTbl.SelfOperations.Count == 0);
+    }
+
+    [Fact]
+    public void SelfReferencingUpdate_MarksSelfOperationsInLineage()
+    {
+        const string sql = """
+            UPDATE a
+            SET a.Status = 1
+            FROM dbo.Orders a
+            INNER JOIN dbo.Orders b ON a.ParentId = b.Id;
+
+            UPDATE dbo.Orders
+            SET Status = 2
+            WHERE Id IN (SELECT Id FROM dbo.Orders WHERE Status = 0);
+            """;
+
+        var doc = _parser.Parse(sql);
+
+        Assert.Empty(doc.Diagnostics);
+        Assert.NotNull(doc.Lineage);
+        var orders = Assert.Single(doc.Lineage!.Tables, t => t.TableName == "Orders");
+        Assert.Contains(TableOperation.Read, orders.Operations);
+        Assert.Contains(TableOperation.Update, orders.Operations);
+        Assert.NotNull(orders.SelfOperations);
+        Assert.Contains(TableOperation.Update, orders.SelfOperations!);
+        Assert.DoesNotContain(doc.Lineage.Edges, e => e.SourceTableId == orders.Id && e.TargetTableId == orders.Id);
+    }
 }

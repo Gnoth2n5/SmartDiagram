@@ -68,6 +68,14 @@ export function InspectorPanel() {
                     {op}
                   </span>
                 ))}
+                {tbl.selfOperations && tbl.selfOperations.length > 0 && (
+                  <span
+                    data-testid="inspector-self-op-badge"
+                    className="px-1.5 py-0.5 rounded border bg-amber-500/20 text-amber-300 border-amber-500/40 text-[10px] font-bold"
+                  >
+                    ↻ Self-{tbl.selfOperations.map((o) => o.toUpperCase()).join('/')}
+                  </span>
+                )}
               </div>
             </div>
 

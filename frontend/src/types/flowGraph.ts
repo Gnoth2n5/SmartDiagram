@@ -182,6 +182,7 @@ export interface LineageTableNode {
   referenceCount: number;
   isTempTable: boolean;
   isVirtualTriggerTable: boolean;
+  selfOperations?: TableOperation[];
 }
 
 export interface LineageEdge {

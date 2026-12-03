@@ -57,6 +57,15 @@ export function LineageTableNode({ data, selected }: NodeProps) {
               VIRTUAL
             </span>
           )}
+          {table.selfOperations && table.selfOperations.length > 0 && (
+            <span
+              data-testid="self-op-badge"
+              title={`Self-referencing ${table.selfOperations.map((o) => o.toUpperCase()).join('/')}`}
+              className="px-1.5 py-0.2 rounded border bg-amber-500/20 text-amber-300 border-amber-500/40 text-[9px] font-bold shrink-0"
+            >
+              ↻ SELF
+            </span>
+          )}
         </div>
         <span className="text-[10px] text-slate-500 truncate max-w-[95px]" title={table.schema ?? ''}>
           {table.schema ?? ''}
