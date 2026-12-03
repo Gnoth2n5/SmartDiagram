@@ -1,0 +1,21 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+.vs/
+TestResults/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+backend/SmartDiagram.Api/wwwroot/
+
+# Playwright reports (keep frontend/e2e/screenshots/ tracked)
+frontend/playwright-report/
+frontend/test-results/
+
+# OS / Editor
+.DS_Store
+*.log
+.env.local
