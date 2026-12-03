@@ -111,7 +111,7 @@ export function InspectorPanel() {
                   const isSelfStep =
                     isDml &&
                     matchesLineageTable(n.targetTable) &&
-                    n.tables.some((t) => t.operation === 'read' && matchesLineageTable(t));
+                    n.tables.some((t) => t.operation === 'read' && !t.isFilterOnly && matchesLineageTable(t));
                   return (
                     <button
                       key={n.id}

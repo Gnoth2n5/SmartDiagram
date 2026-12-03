@@ -133,13 +133,22 @@ public static class DataLineageBuilder
                 targetEntry = GetOrAddTable(targetRef);
             }
 
+            var readFilterStatus = new Dictionary<string, bool>(StringComparer.Ordinal);
             var readEntries = new List<MutableTable>();
             foreach (var tbl in nonCteTables)
             {
                 var entry = GetOrAddTable(tbl);
                 if (tbl.Operation == TableOperation.Read)
                 {
-                    readEntries.Add(entry);
+                    if (!readFilterStatus.TryGetValue(entry.Id, out var prevFilterOnly))
+                    {
+                        readFilterStatus[entry.Id] = tbl.IsFilterOnly;
+                        readEntries.Add(entry);
+                    }
+                    else
+                    {
+                        readFilterStatus[entry.Id] = prevFilterOnly && tbl.IsFilterOnly;
+                    }
                 }
             }
 
@@ -147,11 +156,14 @@ public static class DataLineageBuilder
                 node.Kind is FlowNodeKind.Insert or FlowNodeKind.Update or FlowNodeKind.Delete or FlowNodeKind.Merge)
             {
                 var targetOp = node.TargetTable!.Operation;
-                foreach (var srcEntry in readEntries.DistinctBy(e => e.Id))
+                foreach (var srcEntry in readEntries)
                 {
                     if (string.Equals(srcEntry.Id, targetEntry.Id, StringComparison.Ordinal))
                     {
-                        targetEntry.SelfOperations.Add(targetOp);
+                        if (!readFilterStatus[srcEntry.Id])
+                        {
+                            targetEntry.SelfOperations.Add(targetOp);
+                        }
                         continue;
                     }
 

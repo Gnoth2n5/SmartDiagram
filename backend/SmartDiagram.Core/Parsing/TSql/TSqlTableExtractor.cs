@@ -26,7 +26,13 @@ internal sealed class TSqlTableExtractor
         fragment.Accept(collector);
 
         var resultTables = new List<ModelTableReference>();
-        var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenKeyIndexes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var filterOnlyRefs = new HashSet<NamedTableReference>(ReferenceEqualityComparer.Instance);
+        if (fragment is InsertStatement insertStmt)
+        {
+            CollectInsertFilterOnlyRefs(insertStmt, filterOnlyRefs);
+        }
+
         ModelTableReference? targetTable = null;
         NamedTableReference? targetFragmentToSkip = null;
         NamedTableReference? resolvedTargetFragment = null;
@@ -37,7 +43,7 @@ internal sealed class TSqlTableExtractor
                 targetTable = CreateReference(insTarget, TableOperation.Insert, cteNames, inTriggerContext);
                 targetFragmentToSkip = insTarget;
                 resolvedTargetFragment = insTarget;
-                AddUnique(resultTables, seenKeys, targetTable);
+                AddUnique(resultTables, seenKeyIndexes, targetTable);
                 break;
 
             case UpdateStatement upd when upd.UpdateSpecification?.Target is NamedTableReference updTarget:
@@ -47,7 +53,7 @@ internal sealed class TSqlTableExtractor
                 var resolvedUpdateTarget = ResolveAliasTarget(updTarget, updAliasMap);
                 resolvedTargetFragment = resolvedUpdateTarget;
                 targetTable = CreateReference(resolvedUpdateTarget, TableOperation.Update, cteNames, inTriggerContext);
-                AddUnique(resultTables, seenKeys, targetTable);
+                AddUnique(resultTables, seenKeyIndexes, targetTable);
                 break;
 
             case DeleteStatement del when del.DeleteSpecification?.Target is NamedTableReference delTarget:
@@ -57,34 +63,34 @@ internal sealed class TSqlTableExtractor
                 var resolvedDeleteTarget = ResolveAliasTarget(delTarget, delAliasMap);
                 resolvedTargetFragment = resolvedDeleteTarget;
                 targetTable = CreateReference(resolvedDeleteTarget, TableOperation.Delete, cteNames, inTriggerContext);
-                AddUnique(resultTables, seenKeys, targetTable);
+                AddUnique(resultTables, seenKeyIndexes, targetTable);
                 break;
 
             case MergeStatement mrg when mrg.MergeSpecification?.Target is NamedTableReference mrgTarget:
                 targetFragmentToSkip = mrgTarget;
                 resolvedTargetFragment = mrgTarget;
                 targetTable = CreateReference(mrgTarget, TableOperation.Merge, cteNames, inTriggerContext);
-                AddUnique(resultTables, seenKeys, targetTable);
+                AddUnique(resultTables, seenKeyIndexes, targetTable);
                 break;
 
             case SelectStatement sel when sel.Into is not null:
                 targetTable = CreateFromSchemaObject(sel.Into, null, TableOperation.Insert, cteNames, inTriggerContext);
-                AddUnique(resultTables, seenKeys, targetTable);
+                AddUnique(resultTables, seenKeyIndexes, targetTable);
                 break;
 
             case CreateTableStatement createTbl when createTbl.SchemaObjectName is not null:
                 targetTable = CreateFromSchemaObject(createTbl.SchemaObjectName, null, TableOperation.Insert, cteNames, inTriggerContext);
-                AddUnique(resultTables, seenKeys, targetTable);
+                AddUnique(resultTables, seenKeyIndexes, targetTable);
                 break;
 
             case TruncateTableStatement truncTbl when truncTbl.TableName is not null:
                 targetTable = CreateFromSchemaObject(truncTbl.TableName, null, TableOperation.Delete, cteNames, inTriggerContext);
-                AddUnique(resultTables, seenKeys, targetTable);
+                AddUnique(resultTables, seenKeyIndexes, targetTable);
                 break;
 
             case AlterTableStatement alterTbl when alterTbl.SchemaObjectName is not null:
                 targetTable = CreateFromSchemaObject(alterTbl.SchemaObjectName, null, TableOperation.Update, cteNames, inTriggerContext);
-                AddUnique(resultTables, seenKeys, targetTable);
+                AddUnique(resultTables, seenKeyIndexes, targetTable);
                 break;
 
             case DropTableStatement dropTbl:
@@ -92,7 +98,7 @@ internal sealed class TSqlTableExtractor
                 {
                     var dropRef = CreateFromSchemaObject(obj, null, TableOperation.Delete, cteNames, inTriggerContext);
                     targetTable ??= dropRef;
-                    AddUnique(resultTables, seenKeys, dropRef);
+                    AddUnique(resultTables, seenKeyIndexes, dropRef);
                 }
                 break;
         }
@@ -105,8 +111,9 @@ internal sealed class TSqlTableExtractor
                 continue;
             }
 
-            var readRef = CreateReference(tableRef, TableOperation.Read, cteNames, inTriggerContext);
-            AddUnique(resultTables, seenKeys, readRef);
+            var isFilterOnly = filterOnlyRefs.Contains(tableRef);
+            var readRef = CreateReference(tableRef, TableOperation.Read, cteNames, inTriggerContext, isFilterOnly);
+            AddUnique(resultTables, seenKeyIndexes, readRef);
         }
 
         var whereSummary = topWhere?.SearchCondition is not null
@@ -193,14 +200,16 @@ internal sealed class TSqlTableExtractor
         NamedTableReference node,
         TableOperation operation,
         HashSet<string> cteNames,
-        bool inTriggerContext)
+        bool inTriggerContext,
+        bool isFilterOnly = false)
     {
         return CreateFromSchemaObject(
             node.SchemaObject,
             node.Alias?.Value,
             operation,
             cteNames,
-            inTriggerContext);
+            inTriggerContext,
+            isFilterOnly);
     }
 
     private static ModelTableReference CreateFromSchemaObject(
@@ -208,7 +217,8 @@ internal sealed class TSqlTableExtractor
         string? alias,
         TableOperation operation,
         HashSet<string> cteNames,
-        bool inTriggerContext)
+        bool inTriggerContext,
+        bool isFilterOnly = false)
     {
         var server = schemaObj.ServerIdentifier?.Value;
         var database = schemaObj.DatabaseIdentifier?.Value;
@@ -233,18 +243,132 @@ internal sealed class TSqlTableExtractor
             operation,
             isTemp,
             isCte,
-            isVirtualTrigger);
+            isVirtualTrigger,
+            isFilterOnly);
     }
 
     private static void AddUnique(
         List<ModelTableReference> list,
-        HashSet<string> seenKeys,
+        Dictionary<string, int> seenKeyIndexes,
         ModelTableReference item)
     {
         var key = $"{item.Operation}:{item.FullName}";
-        if (seenKeys.Add(key))
+        if (!seenKeyIndexes.TryGetValue(key, out var existingIdx))
         {
+            seenKeyIndexes[key] = list.Count;
             list.Add(item);
+        }
+        else if (list[existingIdx].IsFilterOnly && !item.IsFilterOnly)
+        {
+            // Upgrade to genuine data-source read if any occurrence is not filter-only
+            list[existingIdx] = item;
+        }
+    }
+
+    private static void CollectInsertFilterOnlyRefs(
+        InsertStatement ins,
+        HashSet<NamedTableReference> filterOnlyRefs)
+    {
+        if (ins.InsertSpecification?.InsertSource is not SelectInsertSource selectSource)
+        {
+            return;
+        }
+
+        WalkQuerySpecs(selectSource.Select, spec =>
+        {
+            var isNullQualifiers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (spec.WhereClause is not null)
+            {
+                var whereVisitor = new WhereFilterCollector(filterOnlyRefs, isNullQualifiers);
+                spec.WhereClause.Accept(whereVisitor);
+            }
+
+            if (spec.FromClause?.TableReferences is not null && isNullQualifiers.Count > 0)
+            {
+                foreach (var tr in spec.FromClause.TableReferences)
+                {
+                    CollectLeftJoinAntiJoinRefs(tr, isNullQualifiers, filterOnlyRefs);
+                }
+            }
+        });
+    }
+
+    private static void WalkQuerySpecs(QueryExpression? queryExpr, Action<QuerySpecification> onSpec)
+    {
+        switch (queryExpr)
+        {
+            case QuerySpecification qs:
+                onSpec(qs);
+                break;
+            case BinaryQueryExpression bq:
+                WalkQuerySpecs(bq.FirstQueryExpression, onSpec);
+                WalkQuerySpecs(bq.SecondQueryExpression, onSpec);
+                break;
+            case QueryParenthesisExpression qp:
+                WalkQuerySpecs(qp.QueryExpression, onSpec);
+                break;
+        }
+    }
+
+    private static void CollectLeftJoinAntiJoinRefs(
+        Microsoft.SqlServer.TransactSql.ScriptDom.TableReference? tr,
+        HashSet<string> isNullQualifiers,
+        HashSet<NamedTableReference> filterOnlyRefs)
+    {
+        switch (tr)
+        {
+            case QualifiedJoin qj:
+                CollectLeftJoinAntiJoinRefs(qj.FirstTableReference, isNullQualifiers, filterOnlyRefs);
+                if (qj.QualifiedJoinType == QualifiedJoinType.LeftOuter &&
+                    qj.SecondTableReference is NamedTableReference rightRef)
+                {
+                    var key = rightRef.Alias?.Value ?? rightRef.SchemaObject.BaseIdentifier?.Value;
+                    if (!string.IsNullOrWhiteSpace(key) && isNullQualifiers.Contains(key))
+                    {
+                        filterOnlyRefs.Add(rightRef);
+                    }
+                }
+                else
+                {
+                    CollectLeftJoinAntiJoinRefs(qj.SecondTableReference, isNullQualifiers, filterOnlyRefs);
+                }
+                break;
+
+            case UnqualifiedJoin uj:
+                CollectLeftJoinAntiJoinRefs(uj.FirstTableReference, isNullQualifiers, filterOnlyRefs);
+                CollectLeftJoinAntiJoinRefs(uj.SecondTableReference, isNullQualifiers, filterOnlyRefs);
+                break;
+
+            case JoinParenthesisTableReference jp:
+                CollectLeftJoinAntiJoinRefs(jp.Join, isNullQualifiers, filterOnlyRefs);
+                break;
+        }
+    }
+
+    private sealed class WhereFilterCollector(
+        HashSet<NamedTableReference> filterOnlyRefs,
+        HashSet<string> isNullQualifiers) : TSqlFragmentVisitor
+    {
+        public override void ExplicitVisit(NamedTableReference node)
+        {
+            filterOnlyRefs.Add(node);
+            base.ExplicitVisit(node);
+        }
+
+        public override void ExplicitVisit(BooleanIsNullExpression node)
+        {
+            if (!node.IsNot &&
+                node.Expression is ColumnReferenceExpression colRef &&
+                colRef.MultiPartIdentifier?.Identifiers is { Count: >= 2 } ids)
+            {
+                var qual = ids[^2].Value;
+                if (!string.IsNullOrWhiteSpace(qual))
+                {
+                    isNullQualifiers.Add(qual);
+                }
+            }
+            base.ExplicitVisit(node);
         }
     }
 

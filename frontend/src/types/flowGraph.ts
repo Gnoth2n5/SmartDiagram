@@ -20,6 +20,7 @@ export interface TableReference {
   isTempTable: boolean;
   isCte: boolean;
   isVirtualTriggerTable: boolean;
+  isFilterOnly?: boolean;
 }
 
 export interface TableSummary {
