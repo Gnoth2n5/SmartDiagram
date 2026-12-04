@@ -47,8 +47,8 @@ public sealed class TSqlScriptDomParser : ISqlParser
 
         if (fragment is TSqlScript script && script.Batches.Count > 0)
         {
-            var commentMapper = new TSqlCommentMapper(script.ScriptTokenStream);
-            var builder = new TSqlFlowGraphBuilder(sql, commentMapper);
+            var commentAnalyzer = SqlCommentAnalyzer.FromTSqlTokens(script.ScriptTokenStream);
+            var builder = new TSqlFlowGraphBuilder(sql, commentAnalyzer);
             sw.Stop();
             return builder.Build(script, diagnostics, sw.ElapsedMilliseconds);
         }

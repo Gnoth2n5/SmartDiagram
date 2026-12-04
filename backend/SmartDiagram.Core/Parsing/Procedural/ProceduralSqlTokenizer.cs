@@ -1,10 +1,9 @@
 using System.Text;
-using System.Text.RegularExpressions;
 using SmartDiagram.Core.Models;
 
 namespace SmartDiagram.Core.Parsing.Procedural;
 
-internal sealed partial class ProceduralSqlTokenizer
+internal sealed class ProceduralSqlTokenizer
 {
     private readonly TokenizerOptions _options;
 
@@ -13,7 +12,7 @@ internal sealed partial class ProceduralSqlTokenizer
         _options = options;
     }
 
-    public (List<SqlToken> Tokens, List<SqlToken> Comments, List<CommentedBlockInfo> CommentedBlocks) TokenizeFull(
+    public (List<SqlToken> Tokens, SqlCommentAnalyzer CommentAnalyzer) TokenizeFull(
         string sql,
         int baseLine = 1,
         int baseColumn = 1,
@@ -230,75 +229,9 @@ internal sealed partial class ProceduralSqlTokenizer
         }
 
         tokens.Add(new SqlToken(SqlTokenKind.Eof, string.Empty, string.Empty, line, col, baseOffset + len, 0));
-        return (tokens, commentsOut, DetectCommentedSqlBlocks(commentsOut));
-    }
-
-    private static List<CommentedBlockInfo> DetectCommentedSqlBlocks(List<SqlToken> comments)
-    {
-        var blocks = new List<CommentedBlockInfo>();
-        var idx = 0;
-        var seq = 0;
-
-        while (idx < comments.Count)
-        {
-            var c = comments[idx];
-            var lineBreaks = c.Text.Count(ch => ch == '\n');
-            if (c.Kind == SqlTokenKind.BlockComment)
-            {
-                var lc = lineBreaks + 1;
-                if (lc >= 2 && CommentSqlRegex().Matches(c.Text).Count >= 1)
-                {
-                    blocks.Add(new CommentedBlockInfo(
-                        $"cmt_{++seq}",
-                        CollapseComment(c.Text),
-                        lc,
-                        new SourceSpan(c.Line, c.Column, c.Line + lineBreaks, 1, c.Offset, c.Length)));
-                }
-                idx++;
-                continue;
-            }
-
-            var runEnd = idx;
-            while (runEnd + 1 < comments.Count &&
-                   comments[runEnd + 1].Kind == SqlTokenKind.LineComment &&
-                   comments[runEnd + 1].Line <= comments[runEnd].Line + 1)
-            {
-                runEnd++;
-            }
-
-            var runLines = comments[runEnd].Line - c.Line + 1;
-            if (runLines >= 3)
-            {
-                var combined = string.Join("\n", comments.Skip(idx).Take(runEnd - idx + 1).Select(x => x.Text));
-                if (CommentSqlRegex().Matches(combined).Count >= 1)
-                {
-                    var last = comments[runEnd];
-                    blocks.Add(new CommentedBlockInfo(
-                        $"cmt_{++seq}",
-                        CollapseComment(combined),
-                        runLines,
-                        new SourceSpan(c.Line, c.Column, last.Line, 1, c.Offset, (last.Offset + last.Length) - c.Offset)));
-                }
-            }
-
-            idx = runEnd + 1;
-        }
-
-        return blocks;
-    }
-
-    private static string CollapseComment(string raw)
-    {
-        var s = raw.Trim();
-        if (s.StartsWith("/*", StringComparison.Ordinal)) s = s[2..];
-        if (s.EndsWith("*/", StringComparison.Ordinal)) s = s[..^2];
-        var cleaned = string.Join(" ", s.Split('\n').Select(l => l.Trim().TrimStart('-', '#', '*').Trim()).Where(l => l.Length > 0));
-        return cleaned.Length > 120 ? string.Concat(cleaned.AsSpan(0, 119), "…") : cleaned;
+        return (tokens, SqlCommentAnalyzer.FromProceduralTokens(commentsOut));
     }
 
     private static bool IsWordStart(char c) => char.IsLetter(c) || c == '_' || c == '@';
     private static bool IsWordPart(char c) => char.IsLetterOrDigit(c) || c == '_' || c == '$' || c == '#';
-
-    [GeneratedRegex(@"\b(INSERT\s+INTO|UPDATE\s+\w|DELETE\s+FROM|SELECT\s+|CALL\s+|PERFORM\s+|EXECUTE\s+|IF\s+.*THEN)\b", RegexOptions.IgnoreCase)]
-    private static partial Regex CommentSqlRegex();
 }

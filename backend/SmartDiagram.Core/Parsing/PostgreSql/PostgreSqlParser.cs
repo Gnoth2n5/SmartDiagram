@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using SmartDiagram.Core.Models;
 using SmartDiagram.Core.Parsing.Procedural;
 
@@ -16,53 +15,27 @@ public sealed class PostgreSqlParser : ISqlParser
         SupportColonBind: false,
         SupportDelimiterDirective: false);
 
-    public FlowGraphDocument Parse(string sql)
+    public FlowGraphDocument Parse(string sql) =>
+        ProceduralFlowParserBase.ParseWith(Dialect, sql, Options, HandleToken);
+
+    private static bool HandleToken(
+        ProceduralFlowParserBase engine,
+        ProceduralSqlTokenizer tokenizer,
+        List<SqlToken> tokens,
+        ref int pos,
+        List<SqlToken> pendingAdHoc)
     {
-        var sw = Stopwatch.StartNew();
-        var tokenizer = new ProceduralSqlTokenizer(Options);
-        var (tokens, comments, commentedBlocks) = tokenizer.TokenizeFull(sql ?? string.Empty);
-
-        var engine = new ProceduralFlowParserBase(Dialect, sql ?? string.Empty, comments, commentedBlocks);
-        if (tokens.Count <= 1)
+        if (tokens[pos].IsKeyword("CREATE"))
         {
-            return engine.FinalizeDocument(sw);
-        }
-
-        var pos = 0;
-        var pendingAdHoc = new List<SqlToken>();
-
-        while (pos < tokens.Count && tokens[pos].Kind != SqlTokenKind.Eof)
-        {
-            if (pendingAdHoc.Count == 0 && tokens[pos].Kind == SqlTokenKind.Semicolon)
+            var routineKind = DetectRoutineKind(tokens, pos);
+            if (routineKind is not null)
             {
-                pos++;
-                continue;
+                ProceduralFlowParserBase.FlushAdHoc(engine, pendingAdHoc);
+                ParseCreateRoutineOrTrigger(engine, tokenizer, tokens, ref pos, routineKind);
+                return true;
             }
-
-            if (tokens[pos].IsKeyword("CREATE"))
-            {
-                var routineKind = DetectRoutineKind(tokens, pos);
-                if (routineKind is not null)
-                {
-                    FlushAdHoc(engine, pendingAdHoc);
-                    ParseCreateRoutineOrTrigger(engine, tokenizer, tokens, ref pos, routineKind);
-                    continue;
-                }
-            }
-
-            // Collect non-CREATE-routine tokens as ad-hoc batch until next top-level routine
-            pendingAdHoc.Add(tokens[pos++]);
         }
-
-        FlushAdHoc(engine, pendingAdHoc);
-        return engine.FinalizeDocument(sw);
-    }
-
-    private static void FlushAdHoc(ProceduralFlowParserBase engine, List<SqlToken> pending)
-    {
-        if (pending.Count == 0) return;
-        engine.BuildAdHocBatch(pending);
-        pending.Clear();
+        return false;
     }
 
     private static string? DetectRoutineKind(List<SqlToken> tokens, int createIdx)
@@ -94,28 +67,14 @@ public sealed class PostgreSqlParser : ISqlParser
         if (i < tokens.Count && (tokens[i].IsKeyword("CONSTRAINT") || tokens[i].IsKeyword("TEMP") || tokens[i].IsKeyword("TEMPORARY") || tokens[i].IsKeyword("MATERIALIZED"))) i++;
         if (i < tokens.Count) i++; // PROCEDURE / FUNCTION / TRIGGER / VIEW
 
-        var name = ReadQualifiedName(tokens, ref i);
-
         if (kind == "View")
         {
-            var viewColumns = ProceduralFlowParserBase.ReadViewColumnHeader(tokens, ref i);
-            while (i < tokens.Count && !tokens[i].IsKeyword("AS") && tokens[i].Kind != SqlTokenKind.Eof) i++;
-            if (i < tokens.Count && tokens[i].IsKeyword("AS")) i++;
-
-            var queryTokens = new List<SqlToken>();
-            while (i < tokens.Count && tokens[i].Kind != SqlTokenKind.Semicolon && tokens[i].Kind != SqlTokenKind.Eof)
-            {
-                queryTokens.Add(tokens[i++]);
-            }
-            var viewEndTok = i < tokens.Count && tokens[i].Kind == SqlTokenKind.Semicolon
-                ? tokens[i]
-                : (queryTokens.Count > 0 ? queryTokens[^1] : startTok);
-            if (i < tokens.Count && tokens[i].Kind == SqlTokenKind.Semicolon) i++;
+            engine.ParseAndBuildView(tokens, ref i, startTok);
             pos = i;
-
-            engine.BuildView(name, queryTokens, ProceduralFlowParserBase.SpanFromTokens(startTok, viewEndTok), viewColumns);
             return;
         }
+
+        var name = ProceduralFlowParserBase.ReadQualifiedName(tokens, ref i);
 
         if (kind == "Trigger")
         {
@@ -141,14 +100,14 @@ public sealed class PostgreSqlParser : ISqlParser
                 else if (t.IsKeyword("ON"))
                 {
                     i++;
-                    targetTable = ReadQualifiedName(tokens, ref i);
+                    targetTable = ProceduralFlowParserBase.ReadQualifiedName(tokens, ref i);
                     continue;
                 }
                 else if (t.IsKeyword("EXECUTE") && i + 2 < tokens.Count &&
                          (tokens[i + 1].IsKeyword("FUNCTION") || tokens[i + 1].IsKeyword("PROCEDURE")))
                 {
                     i += 2;
-                    execFunc = ReadQualifiedName(tokens, ref i);
+                    execFunc = ProceduralFlowParserBase.ReadQualifiedName(tokens, ref i);
                     break;
                 }
                 i++;
@@ -202,7 +161,7 @@ public sealed class PostgreSqlParser : ISqlParser
             var tagLen = dollarTok.Text.IndexOf('$', 1) + 1;
             if (tagLen <= 0) tagLen = 2;
             var bodyStartOffset = dollarTok.Offset + tagLen;
-            var (nestedTokens, _, _) = tokenizer.TokenizeFull(
+            var (nestedTokens, _) = tokenizer.TokenizeFull(
                 dollarTok.Value,
                 baseLine: dollarTok.Line,
                 baseColumn: dollarTok.Column + tagLen,
@@ -226,18 +185,5 @@ public sealed class PostgreSqlParser : ISqlParser
             innerTokens,
             ProceduralFlowParserBase.SpanFromTokens(startTok, objEndTok),
             inTriggerContext: isTriggerFn);
-    }
-
-    internal static string ReadQualifiedName(List<SqlToken> tokens, ref int idx)
-    {
-        if (idx >= tokens.Count || !tokens[idx].IsIdentOrWord) return "unknown";
-        var parts = new List<string> { tokens[idx].Value };
-        idx++;
-        while (idx + 1 < tokens.Count && tokens[idx].IsSymbol(".") && tokens[idx + 1].IsIdentOrWord)
-        {
-            parts.Add(tokens[idx + 1].Value);
-            idx += 2;
-        }
-        return string.Join(".", parts);
     }
 }

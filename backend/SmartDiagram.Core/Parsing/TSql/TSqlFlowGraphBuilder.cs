@@ -5,42 +5,15 @@ using ModelTableReference = SmartDiagram.Core.Models.TableReference;
 
 namespace SmartDiagram.Core.Parsing.TSql;
 
-internal sealed class TSqlFlowGraphBuilder
+internal sealed class TSqlFlowGraphBuilder(string sql, SqlCommentAnalyzer commentAnalyzer)
+    : FlowGraphBuilderBase("tsql", sql, commentAnalyzer)
 {
-    private sealed record FlowExit(string NodeId, FlowEdgeKind EdgeKind, string? Label);
-
-    private sealed record BuildResult(string? EntryId, List<FlowExit> Exits);
-
-    private sealed class LoopContext(string conditionNodeId)
-    {
-        public string ConditionNodeId { get; } = conditionNodeId;
-        public List<FlowExit> BreakExits { get; } = [];
-    }
-
-    private readonly string _sql;
-    private readonly TSqlCommentMapper _commentMapper;
     private readonly TSqlTableExtractor _tableExtractor = new();
-
-    private readonly List<SqlObjectSummary> _objects = [];
-    private readonly List<FlowNode> _nodes = [];
-    private readonly List<FlowEdge> _edges = [];
-    private readonly List<FlowGroup> _groups = [];
-    private readonly HashSet<string> _emittedEdgeKeys = [];
-
-    private int _nodeSeq;
-    private int _edgeSeq;
-    private int _groupSeq;
-    private int _objSeq;
-    private int _nextCommentBlockIdx;
-
-    public TSqlFlowGraphBuilder(string sql, TSqlCommentMapper commentMapper)
-    {
-        _sql = sql;
-        _commentMapper = commentMapper;
-    }
 
     public FlowGraphDocument Build(TSqlScript script, IReadOnlyList<DiagnosticItem> diagnostics, long parseTimeMs)
     {
+        _diagnostics.AddRange(diagnostics);
+
         foreach (var batch in script.Batches)
         {
             BuildBatch(batch);
@@ -52,27 +25,7 @@ internal sealed class TSqlFlowGraphBuilder
             EmitRemainingCommentedBlocksAfterLastNode();
         }
 
-        var tableSummaries = BuildTableSummaries();
-        var lineage = DataLineageBuilder.Build(_nodes, _edges, _groups);
-        var joinGraph = JoinGraphBuilder.Build(_nodes);
-
-        return new FlowGraphDocument(
-            Dialect: "tsql",
-            Objects: _objects,
-            Nodes: _nodes,
-            Edges: _edges,
-            Groups: _groups,
-            Tables: tableSummaries,
-            CommentedBlocks: _commentMapper.CommentedBlocks,
-            Diagnostics: diagnostics,
-            Metrics: new ParseMetrics(
-                ParseTimeMs: parseTimeMs,
-                NodeCount: _nodes.Count,
-                TableCount: tableSummaries.Count
-            ),
-            Lineage: lineage,
-            JoinGraph: joinGraph
-        );
+        return FinalizeDocument(parseTimeMs);
     }
 
     private void BuildBatch(TSqlBatch batch)
@@ -120,6 +73,38 @@ internal sealed class TSqlFlowGraphBuilder
         FlushAdHoc(pendingAdHoc);
     }
 
+    private void BuildExecutableObject(
+        string objectKind,
+        string objectName,
+        string? targetTable,
+        IReadOnlyList<string>? triggerEvents,
+        SourceSpan objectSpan,
+        Func<string> createEntryNode,
+        IList<TSqlStatement> statements,
+        bool inTriggerContext,
+        string endLabel,
+        SourceSpan endSpan)
+    {
+        var objId = NextObjectId();
+        _objects.Add(new SqlObjectSummary(objId, objectKind, objectName, targetTable, triggerEvents, objectSpan));
+
+        var startId = createEntryNode();
+        var endId = NextNodeId();
+
+        var body = BuildStatementList(statements, parentGroupId: null, loopCtx: null, endNodeId: endId, inTriggerContext: inTriggerContext);
+
+        WireExits([new FlowExit(startId, FlowEdgeKind.Sequential, null)], body.EntryId ?? endId);
+        if (body.EntryId is not null)
+        {
+            WireExits(body.Exits, endId);
+        }
+
+        AddEndNodeWithId(endId, endLabel, null, endSpan);
+    }
+
+    private static SourceSpan TrailingEndSpan(SourceSpan span) =>
+        new(span.EndLine, 1, span.EndLine, 1, span.StartOffset + span.Length, 0);
+
     private void FlushAdHoc(List<TSqlStatement> statements)
     {
         if (statements.Count == 0)
@@ -137,20 +122,10 @@ internal sealed class TSqlFlowGraphBuilder
             firstSpan.StartOffset,
             Math.Max(0, (lastSpan.StartOffset + lastSpan.Length) - firstSpan.StartOffset));
 
-        var objId = NextObjectId();
-        _objects.Add(new SqlObjectSummary(objId, "Batch", "SQL Script Batch", null, null, batchSpan));
-
-        var startId = AddTerminalNode(FlowNodeKind.Start, "Start SQL Batch", null, null, firstSpan);
-        var endId = NextNodeId();
-
-        var body = BuildStatementList(statements, parentGroupId: null, loopCtx: null, endNodeId: endId, inTriggerContext: false);
-        WireExits(new List<FlowExit> { new(startId, FlowEdgeKind.Sequential, null) }, body.EntryId ?? endId);
-        if (body.EntryId is not null)
-        {
-            WireExits(body.Exits, endId);
-        }
-
-        AddEndNodeWithId(endId, "End Batch", null, lastSpan);
+        BuildExecutableObject(
+            "Batch", "SQL Script Batch", null, null, batchSpan,
+            () => AddTerminalNode(FlowNodeKind.Start, "Start SQL Batch", null, null, firstSpan),
+            statements, inTriggerContext: false, "End Batch", lastSpan);
         statements.Clear();
     }
 
@@ -160,23 +135,12 @@ internal sealed class TSqlFlowGraphBuilder
             ? TSqlFragmentHelpers.FormatSchemaObjectName(proc.ProcedureReference.Name)
             : "Procedure";
         var span = TSqlFragmentHelpers.GetSpan(proc, _sql);
-
-        var objId = NextObjectId();
-        _objects.Add(new SqlObjectSummary(objId, "Procedure", name, null, null, span));
-
-        var startId = AddTerminalNode(FlowNodeKind.Start, $"PROC {name}", "Stored Procedure", null, span);
-        var endId = NextNodeId();
-
         var stmts = proc.StatementList?.Statements ?? (IList<TSqlStatement>)Array.Empty<TSqlStatement>();
-        var body = BuildStatementList(stmts, parentGroupId: null, loopCtx: null, endNodeId: endId, inTriggerContext: false);
 
-        WireExits(new List<FlowExit> { new(startId, FlowEdgeKind.Sequential, null) }, body.EntryId ?? endId);
-        if (body.EntryId is not null)
-        {
-            WireExits(body.Exits, endId);
-        }
-
-        AddEndNodeWithId(endId, "End Procedure", null, new SourceSpan(span.EndLine, 1, span.EndLine, 1, span.StartOffset + span.Length, 0));
+        BuildExecutableObject(
+            "Procedure", name, null, null, span,
+            () => AddTerminalNode(FlowNodeKind.Start, $"PROC {name}", "Stored Procedure", null, span),
+            stmts, inTriggerContext: false, "End Procedure", TrailingEndSpan(span));
     }
 
     private void BuildTrigger(TriggerStatementBody trig)
@@ -203,36 +167,29 @@ internal sealed class TSqlFlowGraphBuilder
 
         var subtitle = $"{actionType} {string.Join(", ", events)} ON {targetTable}";
         var span = TSqlFragmentHelpers.GetSpan(trig, _sql);
-
-        var objId = NextObjectId();
-        _objects.Add(new SqlObjectSummary(objId, "Trigger", name, targetTable, events, span));
-
-        var triggerNodeId = NextNodeId();
-        _nodes.Add(new FlowNode(
-            Id: triggerNodeId,
-            Kind: FlowNodeKind.TriggerEntry,
-            Label: $"TRIGGER {name}",
-            Subtitle: subtitle,
-            ParentGroupId: null,
-            TargetTable: null,
-            Tables: Array.Empty<ModelTableReference>(),
-            SqlSnippet: TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(trig, _sql), 200),
-            LeadingComment: _commentMapper.ClaimLeadingComment(span.StartLine),
-            Details: new NodeDetails(null, Array.Empty<string>(), null, null, false, targetTable, events),
-            Span: span
-        ));
-
-        var endId = NextNodeId();
         var stmts = trig.StatementList?.Statements ?? (IList<TSqlStatement>)Array.Empty<TSqlStatement>();
-        var body = BuildStatementList(stmts, parentGroupId: null, loopCtx: null, endNodeId: endId, inTriggerContext: true);
 
-        WireExits(new List<FlowExit> { new(triggerNodeId, FlowEdgeKind.Sequential, null) }, body.EntryId ?? endId);
-        if (body.EntryId is not null)
-        {
-            WireExits(body.Exits, endId);
-        }
-
-        AddEndNodeWithId(endId, "End Trigger", null, new SourceSpan(span.EndLine, 1, span.EndLine, 1, span.StartOffset + span.Length, 0));
+        BuildExecutableObject(
+            "Trigger", name, targetTable, events, span,
+            () =>
+            {
+                var triggerNodeId = NextNodeId();
+                _nodes.Add(new FlowNode(
+                    Id: triggerNodeId,
+                    Kind: FlowNodeKind.TriggerEntry,
+                    Label: $"TRIGGER {name}",
+                    Subtitle: subtitle,
+                    ParentGroupId: null,
+                    TargetTable: null,
+                    Tables: Array.Empty<ModelTableReference>(),
+                    SqlSnippet: TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(trig, _sql), 200),
+                    LeadingComment: _commentAnalyzer.ClaimLeadingComment(span.StartLine),
+                    Details: new NodeDetails(null, Array.Empty<string>(), null, null, false, targetTable, events),
+                    Span: span
+                ));
+                return triggerNodeId;
+            },
+            stmts, inTriggerContext: true, "End Trigger", TrailingEndSpan(span));
     }
 
     private void BuildFunction(FunctionStatementBody func)
@@ -241,23 +198,12 @@ internal sealed class TSqlFlowGraphBuilder
             ? TSqlFragmentHelpers.FormatSchemaObjectName(func.Name)
             : "Function";
         var span = TSqlFragmentHelpers.GetSpan(func, _sql);
-
-        var objId = NextObjectId();
-        _objects.Add(new SqlObjectSummary(objId, "Function", name, null, null, span));
-
-        var startId = AddTerminalNode(FlowNodeKind.Start, $"FN {name}", "SQL Function", null, span);
-        var endId = NextNodeId();
-
         var stmts = func.StatementList?.Statements ?? (IList<TSqlStatement>)Array.Empty<TSqlStatement>();
-        var body = BuildStatementList(stmts, parentGroupId: null, loopCtx: null, endNodeId: endId, inTriggerContext: false);
 
-        WireExits(new List<FlowExit> { new(startId, FlowEdgeKind.Sequential, null) }, body.EntryId ?? endId);
-        if (body.EntryId is not null)
-        {
-            WireExits(body.Exits, endId);
-        }
-
-        AddEndNodeWithId(endId, "End Function", null, new SourceSpan(span.EndLine, 1, span.EndLine, 1, span.StartOffset + span.Length, 0));
+        BuildExecutableObject(
+            "Function", name, null, null, span,
+            () => AddTerminalNode(FlowNodeKind.Start, $"FN {name}", "SQL Function", null, span),
+            stmts, inTriggerContext: false, "End Function", TrailingEndSpan(span));
     }
 
     private void BuildView(ViewStatementBody view)
@@ -337,28 +283,11 @@ internal sealed class TSqlFlowGraphBuilder
                     TargetTable: viewTargetRef,
                     Tables: tables,
                     SqlSnippet: TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(cte, _sql), 220),
-                    LeadingComment: _commentMapper.ClaimLeadingComment(cteSpan.StartLine),
+                    LeadingComment: _commentAnalyzer.ClaimLeadingComment(cteSpan.StartLine),
                     Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null, ext.JoinRelations, ext.SelectedColumns),
                     Span: cteSpan));
 
-                var parentCtes = ext.Tables
-                    .Where(t => t.IsCte && cteNodeIdByName.ContainsKey(t.TableName))
-                    .Select(t => cteNodeIdByName[t.TableName])
-                    .Distinct(StringComparer.Ordinal)
-                    .ToList();
-
-                if (parentCtes.Count > 0)
-                {
-                    foreach (var pId in parentCtes)
-                    {
-                        AddEdge(pId, cteNodeId, FlowEdgeKind.Sequential, null);
-                        unconsumedCteIds.Remove(pId);
-                    }
-                }
-                else
-                {
-                    AddEdge(startId, cteNodeId, FlowEdgeKind.Sequential, null);
-                }
+                WireViewParents(ext.Tables, cteNodeIdByName, allCteNodeIds, unconsumedCteIds, cteNodeId, startId, isSingleBranch: false);
 
                 cteNodeIdByName[cteName] = cteNodeId;
                 unconsumedCteIds.Add(cteNodeId);
@@ -411,13 +340,7 @@ internal sealed class TSqlFlowGraphBuilder
                 if (srcPreview.Count > 0) subtitleParts.Add($"← {string.Join(", ", srcPreview)}");
                 var subtitle = subtitleParts.Count > 0 ? string.Join(" · ", subtitleParts) : "View Query";
 
-                var branchProjections = ext.SelectedColumns;
-                if (idx == 0 && viewHeaderCols is { Count: > 0 } && branchProjections is { Count: > 0 })
-                {
-                    branchProjections = branchProjections
-                        .Select((c, ci) => ci < viewHeaderCols.Count ? c with { OutputName = viewHeaderCols[ci] } : c)
-                        .ToList();
-                }
+                var branchProjections = idx == 0 ? RemapViewColumns(ext.SelectedColumns, viewHeaderCols) : ext.SelectedColumns;
 
                 var branchNodeId = NextNodeId();
                 _nodes.Add(new FlowNode(
@@ -429,36 +352,11 @@ internal sealed class TSqlFlowGraphBuilder
                     TargetTable: viewTargetRef,
                     Tables: tables,
                     SqlSnippet: TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(spec, _sql), 220),
-                    LeadingComment: _commentMapper.ClaimLeadingComment(branchSpan.StartLine),
+                    LeadingComment: _commentAnalyzer.ClaimLeadingComment(branchSpan.StartLine),
                     Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null, ext.JoinRelations, branchProjections),
                     Span: branchSpan));
 
-                var parentCtes = ext.Tables
-                    .Where(t => t.IsCte && cteNodeIdByName.ContainsKey(t.TableName))
-                    .Select(t => cteNodeIdByName[t.TableName])
-                    .Distinct(StringComparer.Ordinal)
-                    .ToList();
-
-                if (parentCtes.Count > 0)
-                {
-                    foreach (var pId in parentCtes)
-                    {
-                        AddEdge(pId, branchNodeId, FlowEdgeKind.Sequential, null);
-                        unconsumedCteIds.Remove(pId);
-                    }
-                }
-                else if (branches.Count == 1 && allCteNodeIds.Count > 0)
-                {
-                    foreach (var leafCte in allCteNodeIds.Where(unconsumedCteIds.Contains).ToList())
-                    {
-                        AddEdge(leafCte, branchNodeId, FlowEdgeKind.Sequential, null);
-                        unconsumedCteIds.Remove(leafCte);
-                    }
-                }
-                else
-                {
-                    AddEdge(startId, branchNodeId, FlowEdgeKind.Sequential, null);
-                }
+                WireViewParents(ext.Tables, cteNodeIdByName, allCteNodeIds, unconsumedCteIds, branchNodeId, startId, isSingleBranch: branches.Count == 1);
 
                 AddEdge(branchNodeId, endId, FlowEdgeKind.Sequential, isMultiBranch ? setOpLabel : null);
             }
@@ -604,7 +502,7 @@ internal sealed class TSqlFlowGraphBuilder
     {
         var span = TSqlFragmentHelpers.GetSpan(ifStmt, _sql);
         var condText = TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(ifStmt.Predicate, _sql), 110);
-        var leadingComment = _commentMapper.ClaimLeadingComment(span.StartLine);
+        var leadingComment = _commentAnalyzer.ClaimLeadingComment(span.StartLine);
         var extraction = _tableExtractor.Extract(ifStmt.Predicate, _sql, inTriggerContext);
 
         var condNodeId = NextNodeId();
@@ -624,79 +522,58 @@ internal sealed class TSqlFlowGraphBuilder
 
         var exits = new List<FlowExit>();
 
-        // THEN branch
-        var thenStmts = UnwrapBlock(ifStmt.ThenStatement);
-        var wrapThenInGroup = ShouldWrapInGroup(ifStmt.ThenStatement, thenStmts);
-        string? thenGroupId = parentGroupId;
-
-        if (wrapThenInGroup)
+        void BuildBranch(TSqlStatement branchStmt, FlowGroupKind groupKind, string groupTitle, FlowEdgeKind edgeKind, string edgeLabel)
         {
-            var thenSpan = TSqlFragmentHelpers.GetSpan(ifStmt.ThenStatement, _sql);
-            thenGroupId = AddGroup(
-                FlowGroupKind.IfTrue,
-                $"IF True: {TSqlFragmentHelpers.CollapseAndTruncate(condText, 55)}",
-                null,
-                parentGroupId,
-                thenSpan,
-                CountActiveStatements(thenStmts));
-        }
-
-        var thenResult = BuildStatementList(thenStmts, thenGroupId, loopCtx, endNodeId, inTriggerContext);
-        if (thenResult.EntryId is not null)
-        {
-            AddEdge(condNodeId, thenResult.EntryId, FlowEdgeKind.TrueBranch, "True");
-            exits.AddRange(thenResult.Exits);
-        }
-        else
-        {
-            exits.Add(new FlowExit(condNodeId, FlowEdgeKind.TrueBranch, "True"));
-        }
-
-        // ELSE branch
-        if (ifStmt.ElseStatement is not null)
-        {
-            if (ifStmt.ElseStatement is IfStatement elseIf)
+            var branchStmts = UnwrapBlock(branchStmt);
+            var branchGroupId = parentGroupId;
+            if (ShouldWrapInGroup(branchStmt, branchStmts))
             {
-                var elseIfResult = BuildIfStatement(elseIf, parentGroupId, loopCtx, endNodeId, inTriggerContext);
-                if (elseIfResult.EntryId is not null)
-                {
-                    AddEdge(condNodeId, elseIfResult.EntryId, FlowEdgeKind.FalseBranch, "False");
-                    exits.AddRange(elseIfResult.Exits);
-                }
+                var branchSpan = TSqlFragmentHelpers.GetSpan(branchStmt, _sql);
+                branchGroupId = AddGroup(groupKind, groupTitle, null, parentGroupId, branchSpan, CountActiveStatements(branchStmts));
+            }
+
+            var branchResult = BuildStatementList(branchStmts, branchGroupId, loopCtx, endNodeId, inTriggerContext);
+            if (branchResult.EntryId is not null)
+            {
+                AddEdge(condNodeId, branchResult.EntryId, edgeKind, edgeLabel);
+                exits.AddRange(branchResult.Exits);
             }
             else
             {
-                var elseStmts = UnwrapBlock(ifStmt.ElseStatement);
-                var wrapElseInGroup = ShouldWrapInGroup(ifStmt.ElseStatement, elseStmts);
-                string? elseGroupId = parentGroupId;
+                exits.Add(new FlowExit(condNodeId, edgeKind, edgeLabel));
+            }
+        }
 
-                if (wrapElseInGroup)
-                {
-                    var elseSpan = TSqlFragmentHelpers.GetSpan(ifStmt.ElseStatement, _sql);
-                    elseGroupId = AddGroup(
-                        FlowGroupKind.IfFalse,
-                        $"ELSE: {TSqlFragmentHelpers.CollapseAndTruncate(condText, 55)}",
-                        null,
-                        parentGroupId,
-                        elseSpan,
-                        CountActiveStatements(elseStmts));
-                }
+        // THEN branch
+        BuildBranch(
+            ifStmt.ThenStatement,
+            FlowGroupKind.IfTrue,
+            $"IF True: {TSqlFragmentHelpers.CollapseAndTruncate(condText, 55)}",
+            FlowEdgeKind.TrueBranch,
+            "True");
 
-                var elseResult = BuildStatementList(elseStmts, elseGroupId, loopCtx, endNodeId, inTriggerContext);
-                if (elseResult.EntryId is not null)
-                {
-                    AddEdge(condNodeId, elseResult.EntryId, FlowEdgeKind.FalseBranch, "False");
-                    exits.AddRange(elseResult.Exits);
-                }
-                else
-                {
-                    exits.Add(new FlowExit(condNodeId, FlowEdgeKind.FalseBranch, "False"));
-                }
+        // ELSE branch
+        if (ifStmt.ElseStatement is null)
+        {
+            exits.Add(new FlowExit(condNodeId, FlowEdgeKind.FalseBranch, "False"));
+        }
+        else if (ifStmt.ElseStatement is IfStatement elseIf)
+        {
+            var elseIfResult = BuildIfStatement(elseIf, parentGroupId, loopCtx, endNodeId, inTriggerContext);
+            if (elseIfResult.EntryId is not null)
+            {
+                AddEdge(condNodeId, elseIfResult.EntryId, FlowEdgeKind.FalseBranch, "False");
+                exits.AddRange(elseIfResult.Exits);
             }
         }
         else
         {
-            exits.Add(new FlowExit(condNodeId, FlowEdgeKind.FalseBranch, "False"));
+            BuildBranch(
+                ifStmt.ElseStatement,
+                FlowGroupKind.IfFalse,
+                $"ELSE: {TSqlFragmentHelpers.CollapseAndTruncate(condText, 55)}",
+                FlowEdgeKind.FalseBranch,
+                "False");
         }
 
         return new BuildResult(condNodeId, exits);
@@ -710,7 +587,7 @@ internal sealed class TSqlFlowGraphBuilder
     {
         var span = TSqlFragmentHelpers.GetSpan(whileStmt, _sql);
         var condText = TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(whileStmt.Predicate, _sql), 110);
-        var leadingComment = _commentMapper.ClaimLeadingComment(span.StartLine);
+        var leadingComment = _commentAnalyzer.ClaimLeadingComment(span.StartLine);
         var extraction = _tableExtractor.Extract(whileStmt.Predicate, _sql, inTriggerContext);
 
         var bodyStmts = UnwrapBlock(whileStmt.Statement);
@@ -809,7 +686,7 @@ internal sealed class TSqlFlowGraphBuilder
             TargetTable: null,
             Tables: Array.Empty<ModelTableReference>(),
             SqlSnippet: "BREAK",
-            LeadingComment: _commentMapper.ClaimLeadingComment(span.StartLine),
+            LeadingComment: _commentAnalyzer.ClaimLeadingComment(span.StartLine),
             Details: null,
             Span: span
         ));
@@ -831,7 +708,7 @@ internal sealed class TSqlFlowGraphBuilder
             TargetTable: null,
             Tables: Array.Empty<ModelTableReference>(),
             SqlSnippet: "CONTINUE",
-            LeadingComment: _commentMapper.ClaimLeadingComment(span.StartLine),
+            LeadingComment: _commentAnalyzer.ClaimLeadingComment(span.StartLine),
             Details: null,
             Span: span
         ));
@@ -866,7 +743,7 @@ internal sealed class TSqlFlowGraphBuilder
             TargetTable: null,
             Tables: extraction.Tables,
             SqlSnippet: snippet,
-            LeadingComment: _commentMapper.ClaimLeadingComment(span.StartLine),
+            LeadingComment: _commentAnalyzer.ClaimLeadingComment(span.StartLine),
             Details: null,
             Span: span
         ));
@@ -879,7 +756,7 @@ internal sealed class TSqlFlowGraphBuilder
     {
         var span = TSqlFragmentHelpers.GetSpan(stmt, _sql);
         var snippet = TSqlFragmentHelpers.GetSnippet(stmt, _sql);
-        var leadingComment = _commentMapper.ClaimLeadingComment(span.StartLine);
+        var leadingComment = _commentAnalyzer.ClaimLeadingComment(span.StartLine);
         var extraction = _tableExtractor.Extract(stmt, _sql, inTriggerContext);
 
         var (kind, label, subtitle, execTarget, isDynamicSql) = ClassifyStatement(stmt, snippet, extraction);
@@ -921,25 +798,25 @@ internal sealed class TSqlFlowGraphBuilder
             case InsertStatement:
                 return (FlowNodeKind.Insert,
                     extraction.TargetTable?.TableName ?? "INSERT",
-                    BuildSourceSummary(extraction),
+                    BuildSourceSummary(extraction.Tables, extraction.WhereSummary),
                     null, false);
 
             case UpdateStatement:
                 return (FlowNodeKind.Update,
                     extraction.TargetTable?.TableName ?? "UPDATE",
-                    BuildSourceSummary(extraction),
+                    BuildSourceSummary(extraction.Tables, extraction.WhereSummary),
                     null, false);
 
             case DeleteStatement:
                 return (FlowNodeKind.Delete,
                     extraction.TargetTable?.TableName ?? "DELETE",
-                    BuildSourceSummary(extraction),
+                    BuildSourceSummary(extraction.Tables, extraction.WhereSummary),
                     null, false);
 
             case MergeStatement:
                 return (FlowNodeKind.Merge,
                     extraction.TargetTable?.TableName ?? "MERGE",
-                    BuildSourceSummary(extraction),
+                    BuildSourceSummary(extraction.Tables, extraction.WhereSummary),
                     null, false);
 
             case SelectStatement sel:
@@ -1055,71 +932,6 @@ internal sealed class TSqlFlowGraphBuilder
         return (null, false);
     }
 
-    private static string? BuildSourceSummary(TSqlTableExtractor.ExtractionResult extraction)
-    {
-        var sources = extraction.Tables
-            .Where(t => t.Operation == TableOperation.Read)
-            .Select(t => t.TableName)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Take(3)
-            .ToList();
-
-        if (sources.Count > 0)
-        {
-            return $"← {string.Join(", ", sources)}";
-        }
-
-        return extraction.WhereSummary is not null
-            ? $"WHERE {TSqlFragmentHelpers.CollapseAndTruncate(extraction.WhereSummary, 55)}"
-            : null;
-    }
-
-    private List<string> EmitCommentedBlocksBefore(int lineNumber, string? parentGroupId)
-    {
-        var emitted = new List<string>();
-        var blocks = _commentMapper.CommentedBlocks;
-        while (_nextCommentBlockIdx < blocks.Count && blocks[_nextCommentBlockIdx].Span.EndLine < lineNumber)
-        {
-            var block = blocks[_nextCommentBlockIdx++];
-            emitted.Add(AddCommentedBlockNode(block, parentGroupId));
-        }
-
-        return emitted;
-    }
-
-    private void EmitRemainingCommentedBlocksAfterLastNode()
-    {
-        var blocks = _commentMapper.CommentedBlocks;
-        while (_nextCommentBlockIdx < blocks.Count)
-        {
-            AddCommentedBlockNode(blocks[_nextCommentBlockIdx++], parentGroupId: null);
-        }
-    }
-
-    private string AddCommentedBlockNode(CommentedBlockInfo block, string? parentGroupId)
-    {
-        var nodeId = NextNodeId();
-        var snippet = block.Span.StartOffset >= 0 && block.Span.StartOffset + block.Span.Length <= _sql.Length
-            ? _sql.Substring(block.Span.StartOffset, block.Span.Length)
-            : block.Preview;
-
-        _nodes.Add(new FlowNode(
-            Id: nodeId,
-            Kind: FlowNodeKind.CommentedBlock,
-            Label: $"Commented Block ({block.LineCount} lines)",
-            Subtitle: TSqlFragmentHelpers.CollapseAndTruncate(block.Preview, 70),
-            ParentGroupId: parentGroupId,
-            TargetTable: null,
-            Tables: Array.Empty<ModelTableReference>(),
-            SqlSnippet: snippet,
-            LeadingComment: null,
-            Details: null,
-            Span: block.Span
-        ));
-
-        return nodeId;
-    }
-
     private static IList<TSqlStatement> UnwrapBlock(TSqlStatement stmt)
     {
         if (stmt is BeginEndBlockStatement block && block.StatementList is not null)
@@ -1140,124 +952,6 @@ internal sealed class TSqlFlowGraphBuilder
         return unwrapped.Any(s => s is IfStatement or WhileStatement or TryCatchStatement);
     }
 
-    private int CountActiveStatements(IList<TSqlStatement> statements)
-    {
-        return FlattenBeginEnd(statements).Count();
-    }
-
-    private string AddTerminalNode(FlowNodeKind kind, string label, string? subtitle, string? parentGroupId, SourceSpan span)
-    {
-        var id = NextNodeId();
-        _nodes.Add(new FlowNode(
-            Id: id,
-            Kind: kind,
-            Label: label,
-            Subtitle: subtitle,
-            ParentGroupId: parentGroupId,
-            TargetTable: null,
-            Tables: Array.Empty<ModelTableReference>(),
-            SqlSnippet: label,
-            LeadingComment: null,
-            Details: null,
-            Span: span
-        ));
-        return id;
-    }
-
-    private void AddEndNodeWithId(string id, string label, string? parentGroupId, SourceSpan span)
-    {
-        _nodes.Add(new FlowNode(
-            Id: id,
-            Kind: FlowNodeKind.End,
-            Label: label,
-            Subtitle: null,
-            ParentGroupId: parentGroupId,
-            TargetTable: null,
-            Tables: Array.Empty<ModelTableReference>(),
-            SqlSnippet: "END",
-            LeadingComment: null,
-            Details: null,
-            Span: span
-        ));
-    }
-
-    private string AddGroup(
-        FlowGroupKind kind,
-        string title,
-        string? subtitle,
-        string? parentGroupId,
-        SourceSpan span,
-        int statementCount)
-    {
-        var id = $"grp_{++_groupSeq}";
-        _groups.Add(new FlowGroup(id, kind, title, subtitle, parentGroupId, span, statementCount));
-        return id;
-    }
-
-    private void WireExits(List<FlowExit> exits, string targetNodeId)
-    {
-        foreach (var exit in exits)
-        {
-            AddEdge(exit.NodeId, targetNodeId, exit.EdgeKind, exit.Label);
-        }
-    }
-
-    private void AddEdge(string source, string target, FlowEdgeKind kind, string? label)
-    {
-        if (string.Equals(source, target, StringComparison.Ordinal) && kind != FlowEdgeKind.LoopBack)
-        {
-            return;
-        }
-
-        var key = $"{source}->{target}:{kind}:{label}";
-        if (!_emittedEdgeKeys.Add(key))
-        {
-            return;
-        }
-
-        _edges.Add(new FlowEdge($"e_{++_edgeSeq}", source, target, kind, label));
-    }
-
-    private IReadOnlyList<TableSummary> BuildTableSummaries()
-    {
-        var groups = new Dictionary<string, (ModelTableReference Sample, HashSet<TableOperation> Ops, int Count)>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var node in _nodes)
-        {
-            foreach (var tbl in node.Tables)
-            {
-                if (tbl.IsCte)
-                {
-                    continue;
-                }
-
-                if (!groups.TryGetValue(tbl.FullName, out var entry))
-                {
-                    entry = (tbl, [], 0);
-                }
-
-                entry.Ops.Add(tbl.Operation);
-                entry.Count++;
-                groups[tbl.FullName] = entry;
-            }
-        }
-
-        return groups.Values
-            .Select(g => new TableSummary(
-                g.Sample.FullName,
-                g.Sample.Server,
-                g.Sample.Database,
-                g.Sample.Schema,
-                g.Sample.TableName,
-                g.Ops.OrderBy(o => o).ToList(),
-                g.Count,
-                g.Sample.IsTempTable,
-                g.Sample.IsVirtualTriggerTable))
-            .OrderByDescending(t => t.ReferenceCount)
-            .ThenBy(t => t.FullName, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-    }
-
-    private string NextNodeId() => $"n_{++_nodeSeq}";
-    private string NextObjectId() => $"obj_{++_objSeq}";
+    private int CountActiveStatements(IList<TSqlStatement> statements) =>
+        FlattenBeginEnd(statements).Count();
 }
