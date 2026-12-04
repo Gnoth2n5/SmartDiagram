@@ -10,6 +10,8 @@ import {
   Loader2,
   Maximize2,
   Network,
+  PanelLeftClose,
+  PanelLeftOpen,
   Play,
   Sparkles,
   X,
@@ -39,12 +41,14 @@ export function Toolbar({ onFitView }: { onFitView: () => void }) {
     isLoading,
     filters,
     focusedEntity,
+    showSqlEditor,
     setViewMode,
     parseNow,
     toggleFilter,
     collapseAllGroups,
     expandAllGroups,
     setFocusedEntity,
+    toggleSqlEditor,
   } = useDiagramStore();
 
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -108,6 +112,27 @@ export function Toolbar({ onFitView }: { onFitView: () => void }) {
             <div className="text-[9px] text-slate-400">SQL Flow</div>
           </div>
         </div>
+
+        <button
+          type="button"
+          data-testid="btn-toggle-editor"
+          onClick={toggleSqlEditor}
+          title={showSqlEditor ? 'Hide SQL Editor (Ctrl+B)' : 'Show SQL Editor (Ctrl+B)'}
+          aria-label={showSqlEditor ? 'Hide SQL Editor' : 'Show SQL Editor'}
+          aria-pressed={showSqlEditor}
+          className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+            showSqlEditor
+              ? 'bg-slate-800/80 hover:bg-slate-700 text-slate-200 border-slate-700'
+              : 'bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border-cyan-500/50'
+          }`}
+        >
+          {showSqlEditor ? (
+            <PanelLeftClose className="w-3.5 h-3.5 text-slate-300" />
+          ) : (
+            <PanelLeftOpen className="w-3.5 h-3.5 text-cyan-300" />
+          )}
+          <span>{showSqlEditor ? 'SQL' : 'Show SQL'}</span>
+        </button>
 
         <div className="flex items-center rounded-md bg-slate-950 border border-slate-700 p-0.5">
           <button

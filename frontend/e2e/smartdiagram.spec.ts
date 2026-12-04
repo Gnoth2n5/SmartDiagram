@@ -816,4 +816,50 @@ WHERE a.usn = b.usn(+)
       fullPage: false,
     });
   });
+
+  test('17 - Toggle SQL Editor pane expands diagram canvas to full width and restores cleanly', async ({
+    page,
+  }) => {
+    await loadProcedureSql(page);
+    const editorPane = page.getByTestId('sql-editor-pane');
+    const toggleBtn = page.getByTestId('btn-toggle-editor');
+    const flowSurface = page.locator('.react-flow').first();
+
+    await expect(editorPane).toBeVisible({ timeout: 10000 });
+    await expect(flowSurface).toBeVisible();
+    await expect(toggleBtn).toHaveAttribute('aria-pressed', 'true');
+
+    const initialEditorBox = await editorPane.boundingBox();
+    const initialCanvasBox = await flowSurface.boundingBox();
+    expect(initialEditorBox).not.toBeNull();
+    expect(initialCanvasBox).not.toBeNull();
+    expect(initialEditorBox!.width).toBeGreaterThan(200);
+
+    // Collapse SQL Editor via toolbar button
+    await toggleBtn.click();
+    await expect(editorPane).toBeHidden();
+    await expect(toggleBtn).toHaveAttribute('aria-pressed', 'false');
+    await page.waitForTimeout(250);
+
+    const expandedCanvasBox = await flowSurface.boundingBox();
+    expect(expandedCanvasBox).not.toBeNull();
+    expect(expandedCanvasBox!.width).toBeGreaterThan(initialCanvasBox!.width + 200);
+
+    // Switch to Lineage view while editor is hidden to verify ELK-routed edges render cleanly
+    await page.getByTestId('view-lineage').click();
+    await expect(page.getByTestId('lineage-table').first()).toBeVisible({ timeout: 8000 });
+    await expect(page.locator('.react-flow__edge-path').first()).toBeAttached();
+    expect(await page.locator('.react-flow__edge-path').count()).toBeGreaterThan(0);
+    await page.waitForTimeout(300);
+
+    await page.screenshot({
+      path: path.join(SCREENSHOTS_DIR, '17-editor-collapsed-lineage-fullscreen.png'),
+      fullPage: false,
+    });
+
+    // Restore SQL Editor via Ctrl+B keyboard shortcut
+    await page.keyboard.press('Control+b');
+    await expect(editorPane).toBeVisible();
+    await expect(toggleBtn).toHaveAttribute('aria-pressed', 'true');
+  });
 });

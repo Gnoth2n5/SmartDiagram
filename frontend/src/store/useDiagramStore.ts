@@ -86,6 +86,7 @@ interface DiagramState {
   selectedJoinProjection: ViewProjectionSummary | null;
   focusedEntity: FocusedEntity | null;
   syncCursorToDiagram: boolean;
+  showSqlEditor: boolean;
   jumpToLineRequest: { line: number; endLine: number; seq: number } | null;
   fitViewSeq: number;
 
@@ -123,6 +124,7 @@ interface DiagramState {
   selectJoinProjection: (proj: ViewProjectionSummary | null) => void;
   setFocusedEntity: (entity: FocusedEntity | null) => void;
   setSyncCursorToDiagram: (enabled: boolean) => void;
+  toggleSqlEditor: () => void;
   requestJumpToLine: (line: number, endLine?: number) => void;
 }
 
@@ -162,6 +164,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
   selectedJoinProjection: null,
   focusedEntity: null,
   syncCursorToDiagram: true,
+  showSqlEditor: true,
   jumpToLineRequest: null,
   fitViewSeq: 0,
 
@@ -454,6 +457,10 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
 
   setHighlightedProjectionCol: (colName) => {
     set({ highlightedProjectionCol: colName });
+  },
+
+  toggleSqlEditor: () => {
+    set((state) => ({ showSqlEditor: !state.showSqlEditor }));
   },
 
   toggleGroupCollapse: (groupId) => {
