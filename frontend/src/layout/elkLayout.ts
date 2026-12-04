@@ -1,6 +1,6 @@
-import ELK, { type ElkExtendedEdge, type ElkNode } from 'elkjs/lib/elk-api.js';
-import elkWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
+import type { ElkExtendedEdge, ElkNode } from 'elkjs/lib/elk-api.js';
 import { MarkerType, type Edge, type Node } from '@xyflow/react';
+import { elk } from './elkInstance';
 import type { FlowLayoutMode } from '../store/useDiagramStore';
 import type {
   CrossObjectLink,
@@ -10,8 +10,6 @@ import type {
   FlowNode,
 } from '../types/flowGraph';
 import type { CollapsedGroupSummary, FilteredGraph } from './filterGraph';
-
-const elk = new ELK({ workerUrl: elkWorkerUrl });
 
 export type DiagramNodeData =
   | {
@@ -79,62 +77,27 @@ function estimateNodeSize(node: FlowNode, hasLinks: boolean): { width: number; h
   }
 }
 
-function getEdgeStyle(kind: FlowEdgeKind): {
+interface FlowEdgeStyle {
   stroke: string;
   strokeDasharray?: string;
   labelColor: string;
   labelBg: string;
-} {
-  switch (kind) {
-    case 'trueBranch':
-      return { stroke: '#10b981', labelColor: '#6ee7b7', labelBg: '#064e3b' };
-    case 'falseBranch':
-      return { stroke: '#f43f5e', labelColor: '#fda4af', labelBg: '#4c0519' };
-    case 'loopBack':
-      return {
-        stroke: '#f59e0b',
-        strokeDasharray: '6 3',
-        labelColor: '#fcd34d',
-        labelBg: '#451a03',
-      };
-    case 'breakExit':
-      return {
-        stroke: '#fb923c',
-        strokeDasharray: '4 4',
-        labelColor: '#fdba74',
-        labelBg: '#431407',
-      };
-    case 'catchBranch':
-      return {
-        stroke: '#ef4444',
-        strokeDasharray: '5 4',
-        labelColor: '#fca5a5',
-        labelBg: '#450a0a',
-      };
-    case 'returnExit':
-      return {
-        stroke: '#a855f7',
-        strokeDasharray: '5 3',
-        labelColor: '#d8b4fe',
-        labelBg: '#3b0764',
-      };
-    case 'execCall':
-      return {
-        stroke: '#8b5cf6',
-        strokeDasharray: '5 3',
-        labelColor: '#c4b5fd',
-        labelBg: '#2e1065',
-      };
-    case 'triggerFire':
-      return {
-        stroke: '#d946ef',
-        strokeDasharray: '4 3',
-        labelColor: '#f5d0fe',
-        labelBg: '#4a044e',
-      };
-    default:
-      return { stroke: '#64748b', labelColor: '#cbd5e1', labelBg: '#1e293b' };
-  }
+}
+
+const EDGE_STYLES: Record<FlowEdgeKind, FlowEdgeStyle> = {
+  trueBranch: { stroke: '#10b981', labelColor: '#6ee7b7', labelBg: '#064e3b' },
+  falseBranch: { stroke: '#f43f5e', labelColor: '#fda4af', labelBg: '#4c0519' },
+  loopBack: { stroke: '#f59e0b', strokeDasharray: '6 3', labelColor: '#fcd34d', labelBg: '#451a03' },
+  breakExit: { stroke: '#fb923c', strokeDasharray: '4 4', labelColor: '#fdba74', labelBg: '#431407' },
+  catchBranch: { stroke: '#ef4444', strokeDasharray: '5 4', labelColor: '#fca5a5', labelBg: '#450a0a' },
+  returnExit: { stroke: '#a855f7', strokeDasharray: '5 3', labelColor: '#d8b4fe', labelBg: '#3b0764' },
+  execCall: { stroke: '#8b5cf6', strokeDasharray: '5 3', labelColor: '#c4b5fd', labelBg: '#2e1065' },
+  triggerFire: { stroke: '#d946ef', strokeDasharray: '4 3', labelColor: '#f5d0fe', labelBg: '#4a044e' },
+  sequential: { stroke: '#64748b', labelColor: '#cbd5e1', labelBg: '#1e293b' },
+};
+
+function getEdgeStyle(kind: FlowEdgeKind): FlowEdgeStyle {
+  return EDGE_STYLES[kind] ?? EDGE_STYLES.sequential;
 }
 
 function isStepNodeEligibleForSnake(node: FlowNode): boolean {
@@ -504,21 +467,12 @@ export async function layoutFilteredGraph(
     }
 
     const rootChildren: ElkNode[] = [];
-    for (const grp of graph.groups) {
-      const elkGrp = elkNodeMap.get(grp.id)!;
-      if (grp.parentGroupId && elkNodeMap.has(grp.parentGroupId)) {
-        elkNodeMap.get(grp.parentGroupId)!.children?.push(elkGrp);
+    for (const item of [...graph.groups, ...graph.nodes]) {
+      const elkItem = elkNodeMap.get(item.id)!;
+      if (item.parentGroupId && elkNodeMap.has(item.parentGroupId)) {
+        elkNodeMap.get(item.parentGroupId)!.children?.push(elkItem);
       } else {
-        rootChildren.push(elkGrp);
-      }
-    }
-
-    for (const node of graph.nodes) {
-      const elkLeaf = elkNodeMap.get(node.id)!;
-      if (node.parentGroupId && elkNodeMap.has(node.parentGroupId)) {
-        elkNodeMap.get(node.parentGroupId)!.children?.push(elkLeaf);
-      } else {
-        rootChildren.push(elkLeaf);
+        rootChildren.push(elkItem);
       }
     }
 
@@ -563,7 +517,8 @@ export async function layoutFilteredGraph(
 
   // Flatten parent-before-children as required by React Flow v12+ and track absolute boxes for bypass routing
   const rfNodes: Node<DiagramNodeData>[] = [];
-  const absBoxMap = new Map<string, { x: number; y: number; w: number; h: number; parentId?: string }>();
+  type AbsBox = { x: number; y: number; w: number; h: number; parentId?: string };
+  const absBoxMap = new Map<string, AbsBox>();
 
   const visitBox = (box: LayoutBox, parentId?: string, offsetX = 0, offsetY = 0) => {
     const absX = offsetX + box.x;
@@ -650,10 +605,12 @@ export async function layoutFilteredGraph(
   };
 
   const allBoxes = Array.from(absBoxMap.entries());
-  const rightChannels: Array<{ min: number; max: number }> = [];
-  const leftChannels: Array<{ min: number; max: number }> = [];
-  const bottomChannels: Array<{ min: number; max: number }> = [];
-  const topChannels: Array<{ min: number; max: number }> = [];
+  const channels: Record<'left' | 'top' | 'right' | 'bottom', Array<{ min: number; max: number }>> = {
+    left: [],
+    top: [],
+    right: [],
+    bottom: [],
+  };
 
   const allocLane = (lanes: Array<{ min: number; max: number }>, min: number, max: number): number => {
     let idx = 0;
@@ -724,43 +681,101 @@ export async function layoutFilteredGraph(
     .filter((e) => validIds.has(e.source) && validIds.has(e.target))
     .map((e: FlowEdge) => {
       const styleMeta = getEdgeStyle(e.kind);
-      const baseStyle = {
-        stroke: styleMeta.stroke,
-        strokeWidth: e.kind === 'sequential' ? 1.75 : 2,
-        strokeDasharray: styleMeta.strokeDasharray,
+      const baseEdge: Edge = {
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        label: e.label ?? undefined,
+        style: {
+          stroke: styleMeta.stroke,
+          strokeWidth: e.kind === 'sequential' ? 1.75 : 2,
+          strokeDasharray: styleMeta.strokeDasharray,
+        },
+        labelStyle: {
+          fill: styleMeta.labelColor,
+          fontSize: 11,
+          fontWeight: 600,
+        },
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: styleMeta.stroke,
+          width: 16,
+          height: 16,
+        },
       };
-      const labelStyle = {
-        fill: styleMeta.labelColor,
-        fontSize: 11,
-        fontWeight: 600,
-      };
-      const labelBgStyle = {
-        fill: styleMeta.labelBg,
-        fillOpacity: 0.9,
-      };
-      const markerEnd = {
-        type: MarkerType.ArrowClosed,
-        color: styleMeta.stroke,
-        width: 16,
-        height: 16,
+
+      const routeChannelEdge = (
+        srcBox: AbsBox,
+        tgtBox: AbsBox,
+        side: 'left' | 'top' | 'right' | 'bottom',
+        animated: boolean
+      ): Edge => {
+        const isVerticalSide = side === 'left' || side === 'right';
+        const isMaxSide = side === 'right' || side === 'bottom';
+        const minSpan = isVerticalSide
+          ? Math.min(srcBox.y, tgtBox.y) - 10
+          : Math.min(srcBox.x, tgtBox.x) - 10;
+        const maxSpan = isVerticalSide
+          ? Math.max(srcBox.y + srcBox.h, tgtBox.y + tgtBox.h) + 10
+          : Math.max(srcBox.x + srcBox.w, tgtBox.x + tgtBox.w) + 10;
+
+        let anchor = isVerticalSide
+          ? isMaxSide
+            ? Math.max(srcBox.x + srcBox.w, tgtBox.x + tgtBox.w)
+            : Math.min(srcBox.x, tgtBox.x)
+          : isMaxSide
+            ? Math.max(srcBox.y + srcBox.h, tgtBox.y + tgtBox.h)
+            : Math.min(srcBox.y, tgtBox.y);
+
+        for (const [, b] of allBoxes) {
+          const overlaps = isVerticalSide
+            ? b.y + b.h >= minSpan && b.y <= maxSpan
+            : b.x + b.w >= minSpan && b.x <= maxSpan;
+          if (!overlaps) continue;
+          const edgeCoord = isVerticalSide ? (isMaxSide ? b.x + b.w : b.x) : isMaxSide ? b.y + b.h : b.y;
+          anchor = isMaxSide ? Math.max(anchor, edgeCoord) : Math.min(anchor, edgeCoord);
+        }
+
+        const lane = allocLane(channels[side], minSpan, maxSpan);
+        const channel = isMaxSide ? anchor + 56 + lane * 30 : anchor - 52 - lane * 28;
+        const startPt = isVerticalSide
+          ? { x: isMaxSide ? srcBox.x + srcBox.w : srcBox.x, y: srcBox.y + srcBox.h / 2 }
+          : { x: srcBox.x + srcBox.w / 2, y: isMaxSide ? srcBox.y + srcBox.h : srcBox.y };
+        const endPt = isVerticalSide
+          ? { x: isMaxSide ? tgtBox.x + tgtBox.w : tgtBox.x, y: tgtBox.y + tgtBox.h / 2 }
+          : { x: tgtBox.x + tgtBox.w / 2, y: isMaxSide ? tgtBox.y + tgtBox.h : tgtBox.y };
+        const elkPoints = isVerticalSide
+          ? [startPt, { x: channel, y: startPt.y }, { x: channel, y: endPt.y }, endPt]
+          : [startPt, { x: startPt.x, y: channel }, { x: endPt.x, y: channel }, endPt];
+        const labelPosition = isVerticalSide
+          ? isMaxSide
+            ? { x: startPt.x + Math.min(84, Math.max(40, (channel - startPt.x) * 0.45)), y: startPt.y }
+            : { x: channel, y: (startPt.y + endPt.y) / 2 }
+          : isMaxSide
+            ? { x: startPt.x, y: startPt.y + Math.min(54, Math.max(26, (channel - startPt.y) * 0.45)) }
+            : { x: (startPt.x + endPt.x) / 2, y: channel };
+
+        return {
+          ...baseEdge,
+          sourceHandle: `${side}-src`,
+          targetHandle: `${side}-tgt`,
+          type: 'elkRouted',
+          animated,
+          data: { elkPoints, labelPosition, labelBgColor: styleMeta.labelBg },
+          zIndex: 25,
+        };
       };
 
       const snakeHandles = snakeEdgeHandles.get(e.id);
       if (snakeHandles) {
         return {
-          id: e.id,
-          source: e.source,
-          target: e.target,
+          ...baseEdge,
           sourceHandle: snakeHandles.sourceHandle,
           targetHandle: snakeHandles.targetHandle,
           type: 'smoothstep',
-          label: e.label ?? undefined,
-          style: baseStyle,
-          labelStyle,
-          labelBgStyle,
+          labelBgStyle: { fill: styleMeta.labelBg, fillOpacity: 0.9 },
           labelBgPadding: [6, 3] as [number, number],
           labelBgBorderRadius: 4,
-          markerEnd,
           zIndex: 10,
         };
       }
@@ -769,160 +784,22 @@ export async function layoutFilteredGraph(
       const tgtBox = absBoxMap.get(e.target);
 
       if (e.kind === 'loopBack' && srcBox && tgtBox) {
-        if (!isHorizontal) {
-          const minY = Math.min(srcBox.y, tgtBox.y) - 10;
-          const maxY = Math.max(srcBox.y + srcBox.h, tgtBox.y + tgtBox.h) + 10;
-          let minLeft = Math.min(srcBox.x, tgtBox.x);
-          for (const [, b] of allBoxes) {
-            if (b.y + b.h >= minY && b.y <= maxY) {
-              minLeft = Math.min(minLeft, b.x);
-            }
-          }
-          const lane = allocLane(leftChannels, minY, maxY);
-          const channelX = minLeft - 52 - lane * 28;
-          const startPt = { x: srcBox.x, y: srcBox.y + srcBox.h / 2 };
-          const endPt = { x: tgtBox.x, y: tgtBox.y + tgtBox.h / 2 };
-          return {
-            id: e.id,
-            source: e.source,
-            target: e.target,
-            sourceHandle: 'left-src',
-            targetHandle: 'left-tgt',
-            type: 'elkRouted',
-            animated: true,
-            label: e.label ?? undefined,
-            data: {
-              elkPoints: [startPt, { x: channelX, y: startPt.y }, { x: channelX, y: endPt.y }, endPt],
-              labelPosition: { x: channelX, y: (startPt.y + endPt.y) / 2 },
-              labelBgColor: styleMeta.labelBg,
-            },
-            style: baseStyle,
-            labelStyle,
-            markerEnd,
-            zIndex: 25,
-          };
-        }
-
-        const minX = Math.min(srcBox.x, tgtBox.x) - 10;
-        const maxX = Math.max(srcBox.x + srcBox.w, tgtBox.x + tgtBox.w) + 10;
-        let minTop = Math.min(srcBox.y, tgtBox.y);
-        for (const [, b] of allBoxes) {
-          if (b.x + b.w >= minX && b.x <= maxX) {
-            minTop = Math.min(minTop, b.y);
-          }
-        }
-        const lane = allocLane(topChannels, minX, maxX);
-        const channelY = minTop - 52 - lane * 28;
-        const startPt = { x: srcBox.x + srcBox.w / 2, y: srcBox.y };
-        const endPt = { x: tgtBox.x + tgtBox.w / 2, y: tgtBox.y };
-        return {
-          id: e.id,
-          source: e.source,
-          target: e.target,
-          sourceHandle: 'top-src',
-          targetHandle: 'top-tgt',
-          type: 'elkRouted',
-          animated: true,
-          label: e.label ?? undefined,
-          data: {
-            elkPoints: [startPt, { x: startPt.x, y: channelY }, { x: endPt.x, y: channelY }, endPt],
-            labelPosition: { x: (startPt.x + endPt.x) / 2, y: channelY },
-            labelBgColor: styleMeta.labelBg,
-          },
-          style: baseStyle,
-          labelStyle,
-          markerEnd,
-          zIndex: 25,
-        };
+        return routeChannelEdge(srcBox, tgtBox, isHorizontal ? 'top' : 'left', true);
       }
 
       if (srcBox && tgtBox && isBypassEdge(e)) {
-        if (!isHorizontal) {
-          const minY = Math.min(srcBox.y, tgtBox.y) - 10;
-          const maxY = Math.max(srcBox.y + srcBox.h, tgtBox.y + tgtBox.h) + 10;
-          let maxRight = Math.max(srcBox.x + srcBox.w, tgtBox.x + tgtBox.w);
-          for (const [, b] of allBoxes) {
-            if (b.y + b.h >= minY && b.y <= maxY) {
-              maxRight = Math.max(maxRight, b.x + b.w);
-            }
-          }
-          const lane = allocLane(rightChannels, minY, maxY);
-          const channelX = maxRight + 56 + lane * 30;
-          const startPt = { x: srcBox.x + srcBox.w, y: srcBox.y + srcBox.h / 2 };
-          const endPt = { x: tgtBox.x + tgtBox.w, y: tgtBox.y + tgtBox.h / 2 };
-          return {
-            id: e.id,
-            source: e.source,
-            target: e.target,
-            sourceHandle: 'right-src',
-            targetHandle: 'right-tgt',
-            type: 'elkRouted',
-            label: e.label ?? undefined,
-            data: {
-              elkPoints: [startPt, { x: channelX, y: startPt.y }, { x: channelX, y: endPt.y }, endPt],
-              labelPosition: {
-                x: startPt.x + Math.min(84, Math.max(40, (channelX - startPt.x) * 0.45)),
-                y: startPt.y,
-              },
-              labelBgColor: styleMeta.labelBg,
-            },
-            style: baseStyle,
-            labelStyle,
-            markerEnd,
-            zIndex: 25,
-          };
-        }
-
-        const minX = Math.min(srcBox.x, tgtBox.x) - 10;
-        const maxX = Math.max(srcBox.x + srcBox.w, tgtBox.x + tgtBox.w) + 10;
-        let maxBottom = Math.max(srcBox.y + srcBox.h, tgtBox.y + tgtBox.h);
-        for (const [, b] of allBoxes) {
-          if (b.x + b.w >= minX && b.x <= maxX) {
-            maxBottom = Math.max(maxBottom, b.y + b.h);
-          }
-        }
-        const lane = allocLane(bottomChannels, minX, maxX);
-        const channelY = maxBottom + 56 + lane * 30;
-        const startPt = { x: srcBox.x + srcBox.w / 2, y: srcBox.y + srcBox.h };
-        const endPt = { x: tgtBox.x + tgtBox.w / 2, y: tgtBox.y + tgtBox.h };
-        return {
-          id: e.id,
-          source: e.source,
-          target: e.target,
-          sourceHandle: 'bottom-src',
-          targetHandle: 'bottom-tgt',
-          type: 'elkRouted',
-          label: e.label ?? undefined,
-          data: {
-            elkPoints: [startPt, { x: startPt.x, y: channelY }, { x: endPt.x, y: channelY }, endPt],
-            labelPosition: {
-              x: startPt.x,
-              y: startPt.y + Math.min(54, Math.max(26, (channelY - startPt.y) * 0.45)),
-            },
-            labelBgColor: styleMeta.labelBg,
-          },
-          style: baseStyle,
-          labelStyle,
-          markerEnd,
-          zIndex: 25,
-        };
+        return routeChannelEdge(srcBox, tgtBox, isHorizontal ? 'bottom' : 'right', false);
       }
 
       return {
-        id: e.id,
-        source: e.source,
-        target: e.target,
+        ...baseEdge,
         sourceHandle: isHorizontal ? 'right-src' : 'bottom-src',
         targetHandle: isHorizontal ? 'left-tgt' : 'top-tgt',
         type: 'smoothstep',
         animated: false,
-        label: e.label ?? undefined,
-        style: baseStyle,
-        labelStyle,
-        labelBgStyle,
+        labelBgStyle: { fill: styleMeta.labelBg, fillOpacity: 0.9 },
         labelBgPadding: [6, 3] as [number, number],
         labelBgBorderRadius: 4,
-        markerEnd,
         zIndex: 10,
       };
     });

@@ -16,7 +16,7 @@ function buildOrthogonalPoints(
   sourceY: number,
   targetX: number,
   targetY: number,
-  elkPoints?: ElkPoint[],
+  elkPoints: ElkPoint[],
   sourcePosition?: Position,
   targetPosition?: Position
 ): ElkPoint[] {
@@ -24,80 +24,35 @@ function buildOrthogonalPoints(
     (sourcePosition === Position.Top || sourcePosition === Position.Bottom) &&
     (targetPosition === Position.Top || targetPosition === Position.Bottom);
 
-  if (!elkPoints || elkPoints.length < 3) {
-    if (isVerticalPorts) {
-      const midY = (sourceY + targetY) / 2;
-      return [
-        { x: sourceX, y: sourceY },
-        { x: sourceX, y: midY },
-        { x: targetX, y: midY },
-        { x: targetX, y: targetY },
-      ];
-    }
-    const midX = (sourceX + targetX) / 2;
-    return [
-      { x: sourceX, y: sourceY },
-      { x: midX, y: sourceY },
-      { x: midX, y: targetY },
-      { x: targetX, y: targetY },
-    ];
-  }
+  const main = (p: ElkPoint) => (isVerticalPorts ? p.y : p.x);
+  const makePt = (mainCoord: number, crossCoord: number): ElkPoint =>
+    isVerticalPorts ? { x: crossCoord, y: mainCoord } : { x: mainCoord, y: crossCoord };
+  const crossSrc = isVerticalPorts ? sourceX : sourceY;
+  const crossTgt = isVerticalPorts ? targetX : targetY;
 
   const raw: ElkPoint[] = [{ x: sourceX, y: sourceY }];
   const bends = elkPoints.slice(1, -1);
 
-  if (isVerticalPorts) {
-    if (bends.length >= 2) {
-      const first = bends[0];
-      if (Math.abs(first.y - bends[1].y) < 2) {
-        raw.push({ x: sourceX, y: first.y });
-      } else {
-        raw.push({ x: sourceX, y: first.y });
-        raw.push({ ...first });
-      }
-
-      for (let i = 1; i < bends.length - 1; i++) {
-        raw.push({ ...bends[i] });
-      }
-
-      const last = bends[bends.length - 1];
-      const prev = bends[bends.length - 2];
-      if (Math.abs(last.y - prev.y) < 2) {
-        raw.push({ x: targetX, y: last.y });
-      } else {
-        raw.push({ ...last });
-        raw.push({ x: targetX, y: last.y });
-      }
-    } else if (bends.length === 1) {
-      raw.push({ x: sourceX, y: bends[0].y });
-      raw.push({ x: targetX, y: bends[0].y });
+  if (bends.length >= 2) {
+    const first = bends[0];
+    raw.push(makePt(main(first), crossSrc));
+    if (Math.abs(main(first) - main(bends[1])) >= 2) {
+      raw.push({ ...first });
     }
-  } else {
-    if (bends.length >= 2) {
-      const first = bends[0];
-      if (Math.abs(first.x - bends[1].x) < 2) {
-        raw.push({ x: first.x, y: sourceY });
-      } else {
-        raw.push({ x: first.x, y: sourceY });
-        raw.push({ ...first });
-      }
 
-      for (let i = 1; i < bends.length - 1; i++) {
-        raw.push({ ...bends[i] });
-      }
-
-      const last = bends[bends.length - 1];
-      const prev = bends[bends.length - 2];
-      if (Math.abs(last.x - prev.x) < 2) {
-        raw.push({ x: last.x, y: targetY });
-      } else {
-        raw.push({ ...last });
-        raw.push({ x: last.x, y: targetY });
-      }
-    } else if (bends.length === 1) {
-      raw.push({ x: bends[0].x, y: sourceY });
-      raw.push({ x: bends[0].x, y: targetY });
+    for (let i = 1; i < bends.length - 1; i++) {
+      raw.push({ ...bends[i] });
     }
+
+    const last = bends[bends.length - 1];
+    const prev = bends[bends.length - 2];
+    if (Math.abs(main(last) - main(prev)) >= 2) {
+      raw.push({ ...last });
+    }
+    raw.push(makePt(main(last), crossTgt));
+  } else if (bends.length === 1) {
+    raw.push(makePt(main(bends[0]), crossSrc));
+    raw.push(makePt(main(bends[0]), crossTgt));
   }
 
   raw.push({ x: targetX, y: targetY });
@@ -205,7 +160,7 @@ export function ElkRoutedEdge({
   let edgePath: string;
   let labelPos: { x: number; y: number };
 
-  if (elkPoints && elkPoints.length >= 2) {
+  if (elkPoints && elkPoints.length >= 3) {
     const orthoPts = buildOrthogonalPoints(
       sourceX,
       sourceY,

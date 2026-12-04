@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { useDiagramStore, type NoiseFilters } from '../store/useDiagramStore';
+import { useDismiss } from '../hooks/useDismiss';
 import { ExportMenu } from './ExportMenu';
 
 interface FilterOption {
@@ -54,24 +55,7 @@ export function Toolbar() {
 
   const [filtersOpen, setFiltersOpen] = useState(false);
   const filtersMenuRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!filtersOpen) return;
-    const handleMouseDown = (e: MouseEvent) => {
-      if (filtersMenuRef.current && !filtersMenuRef.current.contains(e.target as Node)) {
-        setFiltersOpen(false);
-      }
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setFiltersOpen(false);
-    };
-    window.addEventListener('mousedown', handleMouseDown);
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('mousedown', handleMouseDown);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [filtersOpen]);
+  useDismiss(filtersOpen, filtersMenuRef, () => setFiltersOpen(false));
 
   const kindCounts = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -136,53 +120,28 @@ export function Toolbar() {
         </button>
 
         <div className="flex items-center rounded-md bg-slate-950 border border-slate-700 p-0.5">
-          <button
-            type="button"
-            data-testid="view-execution"
-            onClick={() => setViewMode('execution')}
-            className={[
-              'flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors',
-              viewMode === 'execution'
-                ? 'bg-cyan-600/30 text-cyan-200 border border-cyan-500/40'
-                : 'text-slate-400 hover:text-slate-200',
-            ].join(' ')}
-          >
-            <GitFork className="w-3 h-3" />
-            Flow
-          </button>
-          <button
-            type="button"
-            data-testid="view-lineage"
-            onClick={() => setViewMode('lineage')}
-            className={[
-              'flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors',
-              viewMode === 'lineage'
-                ? 'bg-indigo-600/30 text-indigo-200 border border-indigo-500/40'
-                : 'text-slate-400 hover:text-slate-200',
-            ].join(' ')}
-          >
-            <Network className="w-3 h-3" />
-            Lineage
-          </button>
-          <button
-            type="button"
-            data-testid="view-joins"
-            onClick={() => setViewMode('joins')}
-            className={[
-              'flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors',
-              viewMode === 'joins'
-                ? 'bg-amber-600/30 text-amber-200 border border-amber-500/40'
-                : 'text-slate-400 hover:text-slate-200',
-            ].join(' ')}
-          >
-            <Link2 className="w-3 h-3" />
-            Joins
-            {(document?.joinGraph?.edges.length ?? 0) > 0 && (
-              <span className="text-[10px] font-mono opacity-80">
-                ({document!.joinGraph!.edges.length})
-              </span>
-            )}
-          </button>
+          {(
+            [
+              ['execution', 'Flow', GitFork, 'bg-cyan-600/30 text-cyan-200 border border-cyan-500/40', 0],
+              ['lineage', 'Lineage', Network, 'bg-indigo-600/30 text-indigo-200 border border-indigo-500/40', 0],
+              ['joins', 'Joins', Link2, 'bg-amber-600/30 text-amber-200 border border-amber-500/40', document?.joinGraph?.edges.length ?? 0],
+            ] as const
+          ).map(([mode, label, Icon, activeCls, count]) => (
+            <button
+              key={mode}
+              type="button"
+              data-testid={`view-${mode}`}
+              onClick={() => setViewMode(mode)}
+              className={[
+                'flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors',
+                viewMode === mode ? activeCls : 'text-slate-400 hover:text-slate-200',
+              ].join(' ')}
+            >
+              <Icon className="w-3 h-3" />
+              {label}
+              {count > 0 && <span className="text-[10px] font-mono opacity-80">({count})</span>}
+            </button>
+          ))}
         </div>
 
         <button

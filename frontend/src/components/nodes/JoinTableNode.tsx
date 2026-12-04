@@ -4,6 +4,7 @@ import {
   JOIN_MAX_VISIBLE_KEYS,
   JOIN_MAX_VISIBLE_SEL,
   computeJoinTableDimensions,
+  getSelectedColumnMappings,
   joinKeyRowCenterY,
   type JoinTableNodeData,
 } from '../../layout/joinsLayout';
@@ -39,14 +40,7 @@ export function JoinTableNode({ data, selected }: NodeProps) {
   const visibleKeys = table.joinColumns.slice(0, JOIN_MAX_VISIBLE_KEYS);
   const extraKeys = Math.max(0, table.joinColumns.length - visibleKeys.length);
 
-  const mappings =
-    table.selectedColumnMappings && table.selectedColumnMappings.length > 0
-      ? table.selectedColumnMappings
-      : (table.selectedColumns ?? []).map((col) => ({
-          sourceColumn: col,
-          outputName: null as string | null,
-          isComputed: false,
-        }));
+  const mappings = getSelectedColumnMappings(table);
   const visibleSelected = mappings.slice(0, JOIN_MAX_VISIBLE_SEL);
   const extraSelected = Math.max(0, mappings.length - visibleSelected.length);
   const isFilterOnly = Boolean(table.isFilterOnly);

@@ -1,9 +1,7 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
-  Check,
-  Copy,
   Database,
   Eye,
   Link2,
@@ -12,7 +10,51 @@ import {
   Server,
   X,
 } from 'lucide-react';
+import { getSelectedColumnMappings } from '../layout/joinsLayout';
 import { useDiagramStore } from '../store/useDiagramStore';
+import { CopyButton } from './CopyButton';
+
+function InspectorShell({
+  eyebrow,
+  title,
+  titleAttr,
+  onClose,
+  widthClass = 'w-[360px]',
+  bodySpaceClass = 'space-y-3',
+  children,
+}: {
+  eyebrow: ReactNode;
+  title: string;
+  titleAttr?: string;
+  onClose: () => void;
+  widthClass?: string;
+  bodySpaceClass?: string;
+  children: ReactNode;
+}) {
+  return (
+    <aside
+      data-testid="inspector-panel"
+      className={`${widthClass} shrink-0 h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden`}
+    >
+      <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          {eyebrow}
+          <div className="text-sm font-semibold text-slate-100 truncate" title={titleAttr}>
+            {title}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="p-1 rounded hover:bg-slate-800 text-slate-400 cursor-pointer"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+      <div className={`p-3.5 ${bodySpaceClass} overflow-y-auto text-xs flex-1`}>{children}</div>
+    </aside>
+  );
+}
 
 export function InspectorPanel() {
   const {
@@ -34,7 +76,6 @@ export function InspectorPanel() {
     setFocusedEntity,
     inspectNodeJoins,
   } = useDiagramStore();
-  const [copied, setCopied] = useState(false);
   const [projFilter, setProjFilter] = useState('');
 
   if (!document) return null;
@@ -66,28 +107,16 @@ export function InspectorPanel() {
           (matchesLineageTable(n.targetTable) || n.tables.some((t) => matchesLineageTable(t)))
       );
       return (
-        <aside
-          data-testid="inspector-panel"
-          className="w-[360px] shrink-0 h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden"
-        >
-          <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-400">
-                {tbl.isView ? 'Lineage View' : 'Lineage Table'}
-              </div>
-              <div className="text-sm font-semibold text-slate-100 truncate" title={tbl.fullName}>
-                {tbl.tableName}
-              </div>
+        <InspectorShell
+          eyebrow={
+            <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-400">
+              {tbl.isView ? 'Lineage View' : 'Lineage Table'}
             </div>
-            <button
-              type="button"
-              onClick={() => selectLineageTable(null)}
-              className="p-1 rounded hover:bg-slate-800 text-slate-400 cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="p-3.5 space-y-3 overflow-y-auto text-xs flex-1">
+          }
+          title={tbl.tableName}
+          titleAttr={tbl.fullName}
+          onClose={() => selectLineageTable(null)}
+        >
             <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
               <div className="text-[11px] text-slate-400">Full Name</div>
               <div className="font-mono text-slate-100 break-all">{tbl.fullName}</div>
@@ -160,8 +189,7 @@ export function InspectorPanel() {
                 })}
               </div>
             </div>
-          </div>
-        </aside>
+        </InspectorShell>
       );
     }
   }
@@ -187,26 +215,11 @@ export function InspectorPanel() {
       .filter((n): n is NonNullable<typeof n> => Boolean(n));
 
     return (
-      <aside
-        data-testid="inspector-panel"
-        className="w-[360px] shrink-0 h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden"
+      <InspectorShell
+        eyebrow={<div className={headerClass}>{headerTitle}</div>}
+        title={`${src?.tableName} → ${dst?.tableName}`}
+        onClose={() => selectLineageTable(null)}
       >
-        <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className={headerClass}>{headerTitle}</div>
-            <div className="text-sm font-semibold text-slate-100 truncate">
-              {src?.tableName} → {dst?.tableName}
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => selectLineageTable(null)}
-            className="p-1 rounded hover:bg-slate-800 text-slate-400 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-        <div className="p-3.5 space-y-3 overflow-y-auto text-xs flex-1">
           {selectedLineageEdge.viaVariables && selectedLineageEdge.viaVariables.length > 0 && (
             <div className="space-y-1.5">
               <div className="text-[11px] font-semibold text-slate-400">Via Variables</div>
@@ -272,8 +285,7 @@ export function InspectorPanel() {
               </div>
             </div>
           )}
-        </div>
-      </aside>
+      </InspectorShell>
     );
   }
 
@@ -292,40 +304,27 @@ export function InspectorPanel() {
       : selectedJoinProjection.columns;
 
     return (
-      <aside
-        data-testid="inspector-panel"
-        className="w-[360px] shrink-0 h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden"
-      >
-        <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-cyan-400">
-              <Eye className="w-3 h-3" />
-              <span>
-                {selectedJoinProjection.operationKind === 'insert'
-                  ? `INSERT TARGET COLUMNS (${selectedJoinProjection.columns.length})`
-                  : selectedJoinProjection.operationKind === 'update'
-                    ? `UPDATE SET ASSIGNMENTS (${selectedJoinProjection.columns.length})`
-                    : selectedJoinProjection.operationKind === 'delete'
-                      ? 'DELETE TARGET'
-                      : selectedJoinProjection.operationKind === 'merge'
-                        ? 'MERGE TARGET'
-                        : `VIEW SELECT OUTPUT (${selectedJoinProjection.columns.length})`}
-              </span>
-            </div>
-            <div className="text-sm font-semibold text-slate-100 truncate">
-              {selectedJoinProjection.viewName}
-            </div>
+      <InspectorShell
+        eyebrow={
+          <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-cyan-400">
+            <Eye className="w-3 h-3" />
+            <span>
+              {selectedJoinProjection.operationKind === 'insert'
+                ? `INSERT TARGET COLUMNS (${selectedJoinProjection.columns.length})`
+                : selectedJoinProjection.operationKind === 'update'
+                  ? `UPDATE SET ASSIGNMENTS (${selectedJoinProjection.columns.length})`
+                  : selectedJoinProjection.operationKind === 'delete'
+                    ? 'DELETE TARGET'
+                    : selectedJoinProjection.operationKind === 'merge'
+                      ? 'MERGE TARGET'
+                      : `VIEW SELECT OUTPUT (${selectedJoinProjection.columns.length})`}
+            </span>
           </div>
-          <button
-            type="button"
-            onClick={() => selectJoinProjection(null)}
-            className="p-1 rounded hover:bg-slate-800 text-slate-400 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div className="p-3.5 space-y-2.5 overflow-y-auto text-xs flex-1">
+        }
+        title={selectedJoinProjection.viewName}
+        onClose={() => selectJoinProjection(null)}
+        bodySpaceClass="space-y-2.5"
+      >
           {selectedJoinProjection.columns.length > 6 && (
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -381,8 +380,7 @@ export function InspectorPanel() {
               </button>
             ))}
           </div>
-        </div>
-      </aside>
+      </InspectorShell>
     );
   }
 
@@ -397,28 +395,15 @@ export function InspectorPanel() {
     const dstAlias = dst?.aliases[0] ?? dst?.tableName ?? '';
 
     return (
-      <aside
-        data-testid="inspector-panel"
-        className="w-[360px] shrink-0 h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden"
-      >
-        <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
-              {joinLabel}
-            </div>
-            <div className="text-sm font-semibold text-slate-100 truncate">
-              {src?.tableName} → {dst?.tableName}
-            </div>
+      <InspectorShell
+        eyebrow={
+          <div className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+            {joinLabel}
           </div>
-          <button
-            type="button"
-            onClick={() => selectJoinTable(null)}
-            className="p-1 rounded hover:bg-slate-800 text-slate-400 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-        <div className="p-3.5 space-y-3 overflow-y-auto text-xs flex-1">
+        }
+        title={`${src?.tableName} → ${dst?.tableName}`}
+        onClose={() => selectJoinTable(null)}
+      >
           <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1 font-mono text-[11px]">
             <div className="text-slate-300">
               {src?.fullName} {srcAlias && <span className="text-amber-300">({srcAlias})</span>}
@@ -453,8 +438,7 @@ export function InspectorPanel() {
               </div>
             )}
           </div>
-        </div>
-      </aside>
+      </InspectorShell>
     );
   }
 
@@ -464,44 +448,33 @@ export function InspectorPanel() {
       const relatedEdges = joinGraph.edges.filter(
         (e) => e.sourceTableId === tbl.id || e.targetTableId === tbl.id
       );
+      const mappings = getSelectedColumnMappings(tbl);
       return (
-        <aside
-          data-testid="inspector-panel"
-          className="w-[360px] shrink-0 h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden"
-        >
-          <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
-                  Joined Table
-                </div>
-                {tbl.dmlOperations?.map((op) => (
-                  <span
-                    key={op}
-                    className="px-1.5 py-0.2 rounded bg-sky-500/20 text-sky-200 border border-sky-400/40 text-[9px] font-bold uppercase"
-                  >
-                    {op} TARGET
-                  </span>
-                ))}
-                {tbl.isFilterOnly && (
-                  <span className="px-1.5 py-0.2 rounded bg-purple-500/20 text-purple-200 border border-purple-400/40 text-[9px] font-bold">
-                    FILTER SUBQUERY
-                  </span>
-                )}
+        <InspectorShell
+          eyebrow={
+            <div className="flex items-center gap-1.5">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                Joined Table
               </div>
-              <div className="text-sm font-semibold text-slate-100 truncate" title={tbl.fullName}>
-                {tbl.tableName}
-              </div>
+              {tbl.dmlOperations?.map((op) => (
+                <span
+                  key={op}
+                  className="px-1.5 py-0.2 rounded bg-sky-500/20 text-sky-200 border border-sky-400/40 text-[9px] font-bold uppercase"
+                >
+                  {op} TARGET
+                </span>
+              ))}
+              {tbl.isFilterOnly && (
+                <span className="px-1.5 py-0.2 rounded bg-purple-500/20 text-purple-200 border border-purple-400/40 text-[9px] font-bold">
+                  FILTER SUBQUERY
+                </span>
+              )}
             </div>
-            <button
-              type="button"
-              onClick={() => selectJoinTable(null)}
-              className="p-1 rounded hover:bg-slate-800 text-slate-400 cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="p-3.5 space-y-3 overflow-y-auto text-xs flex-1">
+          }
+          title={tbl.tableName}
+          titleAttr={tbl.fullName}
+          onClose={() => selectJoinTable(null)}
+        >
             <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
               <div className="text-[11px] text-slate-400">Full Name</div>
               <div className="font-mono text-slate-100 break-all">{tbl.fullName}</div>
@@ -519,20 +492,13 @@ export function InspectorPanel() {
               )}
             </div>
 
-            {(tbl.selectedColumnMappings?.length || tbl.selectedColumns?.length) ? (
+            {mappings.length > 0 && (
               <div className="space-y-1.5">
                 <div className="text-[11px] font-semibold text-slate-400">
-                  Selected Columns ({tbl.selectedColumnMappings?.length ?? tbl.selectedColumns?.length ?? 0})
+                  Selected Columns ({mappings.length})
                 </div>
                 <div className="flex flex-wrap gap-1">
-                  {(tbl.selectedColumnMappings && tbl.selectedColumnMappings.length > 0
-                    ? tbl.selectedColumnMappings
-                    : (tbl.selectedColumns ?? []).map((col) => ({
-                        sourceColumn: col,
-                        outputName: null as string | null,
-                        isComputed: false,
-                      }))
-                  ).map((m, idx) => {
+                  {mappings.map((m, idx) => {
                     const renamed =
                       m.outputName &&
                       m.outputName.toLowerCase() !== m.sourceColumn.toLowerCase();
@@ -548,7 +514,7 @@ export function InspectorPanel() {
                   })}
                 </div>
               </div>
-            ) : null}
+            )}
 
             <div className="space-y-1.5">
               <div className="text-[11px] font-semibold text-slate-400">
@@ -582,8 +548,7 @@ export function InspectorPanel() {
                 })}
               </div>
             </div>
-          </div>
-        </aside>
+        </InspectorShell>
       );
     }
   }
@@ -597,87 +562,53 @@ export function InspectorPanel() {
 
   if (!selectedNode && !selectedGroup) return null;
 
-  const copySql = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Clipboard API may be unavailable in non-HTTPS contexts
-    }
-  };
-
   if (selectedGroup) {
     const childNodes = document.nodes.filter((n) => n.parentGroupId === selectedGroup.id);
     return (
-      <aside
-        data-testid="inspector-panel"
-        className="w-[340px] shrink-0 h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden"
-      >
-        <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-400">
-              {selectedGroup.kind}
-            </div>
-            <div className="text-sm font-semibold text-slate-100 truncate">{selectedGroup.title}</div>
+      <InspectorShell
+        eyebrow={
+          <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-400">
+            {selectedGroup.kind}
           </div>
+        }
+        title={selectedGroup.title}
+        onClose={() => selectNode(null, false)}
+        widthClass="w-[340px]"
+      >
+        <div className="flex items-center justify-between">
+          <span className="font-mono text-slate-400">
+            Lines {selectedGroup.span.startLine}–{selectedGroup.span.endLine}
+          </span>
           <button
             type="button"
-            onClick={() => selectNode(null, false)}
-            className="p-1 rounded hover:bg-slate-800 text-slate-400 cursor-pointer"
+            onClick={() => requestJumpToLine(selectedGroup.span.startLine, selectedGroup.span.endLine)}
+            className="flex items-center gap-1 px-2 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            <ArrowUpRight className="w-3.5 h-3.5" />
+            Jump to SQL
           </button>
         </div>
-
-        <div className="p-3.5 space-y-3 overflow-y-auto text-xs">
-          <div className="flex items-center justify-between">
-            <span className="font-mono text-slate-400">
-              Lines {selectedGroup.span.startLine}–{selectedGroup.span.endLine}
-            </span>
-            <button
-              type="button"
-              onClick={() => requestJumpToLine(selectedGroup.span.startLine, selectedGroup.span.endLine)}
-              className="flex items-center gap-1 px-2 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 cursor-pointer"
-            >
-              <ArrowUpRight className="w-3.5 h-3.5" />
-              Jump to SQL
-            </button>
-          </div>
-          <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-300">
-            Contains <strong className="text-white">{childNodes.length}</strong> direct step(s).
-          </div>
+        <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-300">
+          Contains <strong className="text-white">{childNodes.length}</strong> direct step(s).
         </div>
-      </aside>
+      </InspectorShell>
     );
   }
 
   if (!selectedNode) return null;
 
   return (
-    <aside
-      data-testid="inspector-panel"
-      className="w-[360px] shrink-0 h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden"
-    >
-      <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
-        <div className="min-w-0">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-400">
-            {selectedNode.kind}
-          </div>
-          <div className="text-sm font-semibold text-slate-100 truncate" title={selectedNode.label}>
-            {selectedNode.label}
-          </div>
+    <InspectorShell
+      eyebrow={
+        <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-400">
+          {selectedNode.kind}
         </div>
-        <button
-          type="button"
-          onClick={() => selectNode(null, false)}
-          className="p-1 rounded hover:bg-slate-800 text-slate-400 cursor-pointer"
-        >
-          <X className="w-4 h-4" />
-        </button>
-      </div>
-
-      <div className="p-3.5 space-y-3.5 overflow-y-auto text-xs flex-1">
+      }
+      title={selectedNode.label}
+      titleAttr={selectedNode.label}
+      onClose={() => selectNode(null, false)}
+      bodySpaceClass="space-y-3.5"
+    >
         <div className="flex items-center justify-between gap-2">
           <span className="font-mono text-slate-400">
             Lines {selectedNode.span.startLine}–{selectedNode.span.endLine}
@@ -838,20 +769,16 @@ export function InspectorPanel() {
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold text-slate-400">SQL Snippet</span>
-            <button
-              type="button"
-              onClick={() => void copySql(selectedNode.sqlSnippet)}
+            <CopyButton
+              text={selectedNode.sqlSnippet}
               className="flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] cursor-pointer"
-            >
-              {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-              {copied ? 'Copied' : 'Copy'}
-            </button>
+              iconClassName="w-3 h-3"
+            />
           </div>
           <pre className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 font-mono text-[11px] text-slate-200 overflow-x-auto max-h-60 whitespace-pre-wrap break-words">
             {selectedNode.sqlSnippet}
           </pre>
         </div>
-      </div>
-    </aside>
+    </InspectorShell>
   );
 }

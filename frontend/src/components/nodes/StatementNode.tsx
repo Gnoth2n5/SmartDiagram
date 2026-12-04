@@ -1,8 +1,9 @@
-import { Handle, Position, type NodeProps } from '@xyflow/react';
+import { type NodeProps } from '@xyflow/react';
 import { ArrowUpRight, ChevronDown, ChevronRight, Eye, Zap } from 'lucide-react';
 import type { FlowNodeKind } from '../../types/flowGraph';
 import type { DiagramNodeData } from '../../layout/elkLayout';
 import { useDiagramStore } from '../../store/useDiagramStore';
+import { FlowHandles } from './FlowHandles';
 
 interface KindStyle {
   badge: string;
@@ -45,11 +46,11 @@ export function StatementNode({ data, selected }: NodeProps) {
   const payload = data as Extract<DiagramNodeData, { itemType: 'node' }>;
   const { flowNode, links = [], isDimmed, isFocused, layoutDirection } = payload;
   const isHorizontal = layoutDirection === 'RIGHT';
-  const auxHandle = '!w-1.5 !h-1.5 !opacity-0 !pointer-events-none';
   const visibleHandle = '!w-2 !h-2 !bg-slate-400 !border-slate-900';
   const { expandedLinkIds, toggleExpandLink, drillDownToLink } = useDiagramStore();
   const style = KIND_STYLES[flowNode.kind] ?? DEFAULT_KIND_STYLE;
   const qualifier = flowNode.targetTable?.server ?? flowNode.targetTable?.database;
+  const firstLink = links[0];
 
   return (
     <div
@@ -67,20 +68,7 @@ export function StatementNode({ data, selected }: NodeProps) {
         isDimmed ? 'opacity-20' : '',
       ].join(' ')}
     >
-      <Handle
-        id="top-tgt"
-        type="target"
-        position={Position.Top}
-        className={isHorizontal ? auxHandle : visibleHandle}
-      />
-      <Handle
-        id="left-tgt"
-        type="target"
-        position={Position.Left}
-        className={isHorizontal ? visibleHandle : auxHandle}
-      />
-      <Handle id="right-tgt" type="target" position={Position.Right} className={auxHandle} />
-      <Handle id="bottom-tgt" type="target" position={Position.Bottom} className={auxHandle} />
+      <FlowHandles kind="target" isHorizontal={isHorizontal} dotClass={visibleHandle} />
 
       <div className="flex items-center justify-between gap-1.5 min-w-0">
         <div className="flex items-center gap-1.5 min-w-0">
@@ -111,17 +99,15 @@ export function StatementNode({ data, selected }: NodeProps) {
         {flowNode.subtitle ?? flowNode.leadingComment ?? '\u00A0'}
       </div>
 
-      {links.length > 0 && (
+      {firstLink && (
         <div className="mt-1 pt-1 border-t border-slate-800 flex flex-col gap-1">
-          {links.slice(0, 1).map((lnk) => {
+          {(() => {
+            const lnk = firstLink;
             const isExpanded = expandedLinkIds.includes(lnk.linkId);
             const isTrig = lnk.kind === 'triggerFire';
             const isView = lnk.kind === 'viewRef';
             return (
-              <div
-                key={lnk.linkId}
-                className="flex items-center justify-between gap-1 text-[10px]"
-              >
+              <div className="flex items-center justify-between gap-1 text-[10px]">
                 <span
                   className={[
                     'px-1.5 py-0.5 rounded font-medium truncate flex items-center gap-1',
@@ -178,24 +164,11 @@ export function StatementNode({ data, selected }: NodeProps) {
                 </div>
               </div>
             );
-          })}
+          })()}
         </div>
       )}
 
-      <Handle
-        id="bottom-src"
-        type="source"
-        position={Position.Bottom}
-        className={isHorizontal ? auxHandle : visibleHandle}
-      />
-      <Handle
-        id="right-src"
-        type="source"
-        position={Position.Right}
-        className={isHorizontal ? visibleHandle : auxHandle}
-      />
-      <Handle id="left-src" type="source" position={Position.Left} className={auxHandle} />
-      <Handle id="top-src" type="source" position={Position.Top} className={auxHandle} />
+      <FlowHandles kind="source" isHorizontal={isHorizontal} dotClass={visibleHandle} />
     </div>
   );
 }

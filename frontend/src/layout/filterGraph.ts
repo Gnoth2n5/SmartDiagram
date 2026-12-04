@@ -1,6 +1,5 @@
 import type {
   FlowEdge,
-  FlowEdgeKind,
   FlowGraphDocument,
   FlowGroup,
   FlowNode,
@@ -22,31 +21,17 @@ export interface FilteredGraph {
   collapsedSummaries: Record<string, CollapsedGroupSummary>;
 }
 
-function isHiddenByFilter(node: FlowNode, filters: NoiseFilters): boolean {
-  switch (node.kind) {
-    case 'print':
-      return !filters.showPrint;
-    case 'set':
-      return !filters.showSet;
-    case 'waitfor':
-      return !filters.showWaitfor;
-    case 'declare':
-      return !filters.showDeclare;
-    case 'commentedBlock':
-      return !filters.showCommentedBlocks;
-    default:
-      return false;
-  }
-}
+const FILTER_KEY_BY_KIND: Partial<Record<FlowNode['kind'], keyof NoiseFilters>> = {
+  print: 'showPrint',
+  set: 'showSet',
+  waitfor: 'showWaitfor',
+  declare: 'showDeclare',
+  commentedBlock: 'showCommentedBlocks',
+};
 
-function pickMergedEdgeMeta(
-  incoming: FlowEdge,
-  outgoing: FlowEdge
-): { kind: FlowEdgeKind; label: string | null } {
-  if (incoming.kind !== 'sequential') {
-    return { kind: incoming.kind, label: incoming.label };
-  }
-  return { kind: outgoing.kind, label: outgoing.label };
+function isHiddenByFilter(node: FlowNode, filters: NoiseFilters): boolean {
+  const key = FILTER_KEY_BY_KIND[node.kind];
+  return key ? !filters[key] : false;
 }
 
 export function filterAndContractGraph(
@@ -77,7 +62,7 @@ export function filterAndContractGraph(
         if (inc.source === out.target && inc.kind === 'sequential' && out.kind === 'sequential') {
           continue;
         }
-        const meta = pickMergedEdgeMeta(inc, out);
+        const meta = inc.kind !== 'sequential' ? inc : out;
         const key = `${inc.source}->${out.target}:${meta.kind}:${meta.label ?? ''}`;
         if (!seen.has(key)) {
           seen.add(key);

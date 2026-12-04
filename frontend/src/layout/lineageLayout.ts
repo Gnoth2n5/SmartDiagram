@@ -1,6 +1,6 @@
-import ELK, { type ElkExtendedEdge, type ElkNode } from 'elkjs/lib/elk-api.js';
-import elkWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
+import type { ElkExtendedEdge, ElkNode } from 'elkjs/lib/elk-api.js';
 import { MarkerType, type Edge, type Node } from '@xyflow/react';
+import { elk } from './elkInstance';
 import type { ElkPoint } from '../components/edges/ElkRoutedEdge';
 import type {
   DataLineageGraph,
@@ -10,7 +10,6 @@ import type {
   TableOperation,
 } from '../types/flowGraph';
 
-const elk = new ELK({ workerUrl: elkWorkerUrl });
 const LINEAGE_TABLE_WIDTH = 268;
 const LINEAGE_TABLE_HEIGHT = 72;
 
@@ -26,19 +25,16 @@ export type LineageNodeData =
       isDimmed: boolean;
     };
 
+const OP_EDGE_STYLES: Record<TableOperation, { stroke: string; label: string }> = {
+  insert: { stroke: '#10b981', label: 'INS' },
+  update: { stroke: '#0ea5e9', label: 'UPD' },
+  delete: { stroke: '#f43f5e', label: 'DEL' },
+  merge: { stroke: '#14b8a6', label: 'MRG' },
+  read: { stroke: '#64748b', label: 'READ' },
+};
+
 function opEdgeStyle(op: TableOperation): { stroke: string; label: string } {
-  switch (op) {
-    case 'insert':
-      return { stroke: '#10b981', label: 'INS' };
-    case 'update':
-      return { stroke: '#0ea5e9', label: 'UPD' };
-    case 'delete':
-      return { stroke: '#f43f5e', label: 'DEL' };
-    case 'merge':
-      return { stroke: '#14b8a6', label: 'MRG' };
-    default:
-      return { stroke: '#64748b', label: 'READ' };
-  }
+  return OP_EDGE_STYLES[op] ?? OP_EDGE_STYLES.read;
 }
 
 export async function layoutLineageGraph(
@@ -75,11 +71,24 @@ export async function layoutLineageGraph(
   const clusterLookup = new Map(lineage.clusters.map((c) => [c.id, c]));
   const tableLookup = new Map(lineage.tables.map((t) => [t.id, t]));
 
+  const baseElkOptions: Record<string, string> = {
+    'elk.algorithm': 'layered',
+    'elk.direction': 'RIGHT',
+    'elk.edgeRouting': 'ORTHOGONAL',
+    'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
+    'elk.layered.spacing.edgeNodeBetweenLayers': isDense ? '38' : '28',
+    'elk.layered.spacing.edgeEdgeBetweenLayers': isDense ? '22' : '16',
+    'elk.spacing.edgeNode': isDense ? '32' : '22',
+    'elk.spacing.edgeEdge': isDense ? '20' : '14',
+    'elk.layered.mergeEdges': 'false',
+  };
+
   for (const cl of lineage.clusters) {
     clusterMap.set(cl.id, {
       id: cl.id,
       children: [],
       layoutOptions: {
+        ...baseElkOptions,
         'elk.padding': hasBidirectional
           ? isDense
             ? '[top=54,left=36,bottom=72,right=36]'
@@ -87,17 +96,8 @@ export async function layoutLineageGraph(
           : isDense
             ? '[top=54,left=36,bottom=36,right=36]'
             : '[top=48,left=24,bottom=26,right=24]',
-        'elk.algorithm': 'layered',
-        'elk.direction': 'RIGHT',
-        'elk.edgeRouting': 'ORTHOGONAL',
-        'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
         'elk.layered.spacing.nodeNodeBetweenLayers': isDense ? '220' : hasIndirect ? '175' : '150',
         'elk.spacing.nodeNode': isDense ? '56' : '38',
-        'elk.layered.spacing.edgeNodeBetweenLayers': isDense ? '38' : '28',
-        'elk.layered.spacing.edgeEdgeBetweenLayers': isDense ? '22' : '16',
-        'elk.spacing.edgeNode': isDense ? '32' : '22',
-        'elk.spacing.edgeEdge': isDense ? '20' : '14',
-        'elk.layered.mergeEdges': 'false',
       },
     });
   }
@@ -126,18 +126,10 @@ export async function layoutLineageGraph(
   const rootGraph: ElkNode = {
     id: 'lineage-root',
     layoutOptions: {
-      'elk.algorithm': 'layered',
-      'elk.direction': 'RIGHT',
+      ...baseElkOptions,
       'elk.hierarchyHandling': 'INCLUDE_CHILDREN',
-      'elk.edgeRouting': 'ORTHOGONAL',
-      'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
       'elk.layered.spacing.nodeNodeBetweenLayers': isDense ? '220' : hasIndirect ? '170' : '150',
       'elk.spacing.nodeNode': isDense ? '56' : '44',
-      'elk.layered.spacing.edgeNodeBetweenLayers': isDense ? '38' : '28',
-      'elk.layered.spacing.edgeEdgeBetweenLayers': isDense ? '22' : '16',
-      'elk.spacing.edgeNode': isDense ? '32' : '22',
-      'elk.spacing.edgeEdge': isDense ? '20' : '14',
-      'elk.layered.mergeEdges': 'false',
     },
     children: Array.from(clusterMap.values()).filter((c) => (c.children?.length ?? 0) > 0),
     edges: elkEdges,

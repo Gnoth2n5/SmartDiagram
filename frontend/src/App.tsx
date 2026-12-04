@@ -13,30 +13,11 @@ export default function App() {
   const requestFitView = useDiagramStore((s) => s.requestFitView);
   const [editorWidthPct, setEditorWidthPct] = useState(37);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const draggingRef = useRef(false);
   const didMountRef = useRef(false);
 
   useEffect(() => {
     void initWorkspace();
   }, [initWorkspace]);
-
-  useEffect(() => {
-    const onMouseMove = (e: MouseEvent) => {
-      if (!draggingRef.current || !containerRef.current) return;
-      const rect = containerRef.current.getBoundingClientRect();
-      const pct = ((e.clientX - rect.left) / rect.width) * 100;
-      setEditorWidthPct(Math.max(20, Math.min(65, pct)));
-    };
-    const onMouseUp = () => {
-      draggingRef.current = false;
-    };
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
-    return () => {
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-    };
-  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -78,8 +59,11 @@ export default function App() {
             <div
               role="separator"
               aria-orientation="vertical"
-              onMouseDown={() => {
-                draggingRef.current = true;
+              onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+              onPointerMove={(e) => {
+                if (!e.currentTarget.hasPointerCapture(e.pointerId) || !containerRef.current) return;
+                const rect = containerRef.current.getBoundingClientRect();
+                setEditorWidthPct(Math.max(20, Math.min(65, ((e.clientX - rect.left) / rect.width) * 100)));
               }}
               className="w-1.5 h-full bg-slate-900 hover:bg-cyan-500/60 border-x border-slate-800 cursor-col-resize shrink-0 transition-colors"
             />

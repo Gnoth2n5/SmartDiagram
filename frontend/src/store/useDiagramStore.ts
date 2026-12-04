@@ -23,6 +23,30 @@ export interface NoiseFilters {
   showCommentedBlocks: boolean;
 }
 
+export const DEFAULT_NOISE_FILTERS: NoiseFilters = {
+  showPrint: false,
+  showSet: true,
+  showWaitfor: true,
+  showDeclare: true,
+  showCommentedBlocks: false,
+};
+
+const CLEAR_SELECTION = {
+  selectedNodeId: null,
+  selectedGroupId: null,
+  selectedLineageTableId: null,
+  selectedLineageEdge: null,
+  selectedJoinTableId: null,
+  selectedJoinEdge: null,
+  selectedJoinProjection: null,
+} as const;
+
+const nextJump = (state: DiagramState, line: number, endLine = line) => ({
+  line,
+  endLine,
+  seq: (state.jumpToLineRequest?.seq ?? 0) + 1,
+});
+
 export interface FocusedEntity {
   type: 'table' | 'server';
   value: string;
@@ -150,13 +174,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
 
   isLoading: false,
   error: null,
-  filters: {
-    showPrint: false,
-    showSet: true,
-    showWaitfor: true,
-    showDeclare: true,
-    showCommentedBlocks: false,
-  },
+  filters: DEFAULT_NOISE_FILTERS,
   showIndirectLineage: true,
   showFilterJoinSubqueries: false,
   selectedJoinBranchId: null,
@@ -370,13 +388,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
   setViewMode: (mode) =>
     set((state) => ({
       viewMode: mode,
-      selectedNodeId: null,
-      selectedGroupId: null,
-      selectedLineageTableId: null,
-      selectedLineageEdge: null,
-      selectedJoinTableId: null,
-      selectedJoinEdge: null,
-      selectedJoinProjection: null,
+      ...CLEAR_SELECTION,
       selectedJoinBranchId: null,
       highlightedProjectionCol: null,
       fitViewSeq: state.fitViewSeq + 1,
@@ -393,33 +405,21 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
   drillDownToLink: (targetFileId, targetObjectName, sourceNodeId) => {
     const { tabs, activeTabId, document, breadcrumbStack } = get();
     const curTab = tabs.find((t) => t.fileId === activeTabId);
-    const curObjName = document?.objects[0]?.name ?? curTab?.fileName ?? 'Parent';
+    const rootItem: BreadcrumbItem = {
+      fileId: activeTabId,
+      fileName: curTab?.fileName ?? 'Parent',
+      objectName: document?.objects[0]?.name ?? curTab?.fileName ?? 'Parent',
+      nodeId: sourceNodeId,
+    };
+    const targetItem: BreadcrumbItem = {
+      fileId: targetFileId,
+      fileName: tabs.find((t) => t.fileId === targetFileId)?.fileName ?? targetObjectName,
+      objectName: targetObjectName,
+    };
 
-    const nextStack: BreadcrumbItem[] =
-      breadcrumbStack.length === 0
-        ? [
-            {
-              fileId: activeTabId,
-              fileName: curTab?.fileName ?? 'Parent',
-              objectName: curObjName,
-              nodeId: sourceNodeId,
-            },
-            {
-              fileId: targetFileId,
-              fileName: tabs.find((t) => t.fileId === targetFileId)?.fileName ?? targetObjectName,
-              objectName: targetObjectName,
-            },
-          ]
-        : [
-            ...breadcrumbStack,
-            {
-              fileId: targetFileId,
-              fileName: tabs.find((t) => t.fileId === targetFileId)?.fileName ?? targetObjectName,
-              objectName: targetObjectName,
-            },
-          ];
-
-    set({ breadcrumbStack: nextStack });
+    set({
+      breadcrumbStack: [...(breadcrumbStack.length === 0 ? [rootItem] : breadcrumbStack), targetItem],
+    });
     get().setActiveTab(targetFileId, false);
   },
 
@@ -482,12 +482,8 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
     );
     set((state) => ({
       viewMode: 'joins',
+      ...CLEAR_SELECTION,
       selectedJoinBranchId: matched?.id ?? null,
-      selectedNodeId: null,
-      selectedGroupId: null,
-      selectedJoinTableId: null,
-      selectedJoinEdge: null,
-      selectedJoinProjection: null,
       fitViewSeq: state.fitViewSeq + 1,
     }));
   },
@@ -517,21 +513,10 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
     const doc = get().document;
     const node = nodeId ? doc?.nodes.find((n) => n.id === nodeId) : undefined;
     set((state) => ({
+      ...CLEAR_SELECTION,
       selectedNodeId: nodeId,
-      selectedGroupId: null,
-      selectedLineageTableId: null,
-      selectedLineageEdge: null,
-      selectedJoinTableId: null,
-      selectedJoinEdge: null,
-      selectedJoinProjection: null,
       jumpToLineRequest:
-        jumpEditor && node
-          ? {
-              line: node.span.startLine,
-              endLine: node.span.endLine,
-              seq: (state.jumpToLineRequest?.seq ?? 0) + 1,
-            }
-          : state.jumpToLineRequest,
+        jumpEditor && node ? nextJump(state, node.span.startLine, node.span.endLine) : state.jumpToLineRequest,
     }));
   },
 
@@ -539,110 +524,50 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
     const doc = get().document;
     const grp = groupId ? doc?.groups.find((g) => g.id === groupId) : undefined;
     set((state) => ({
+      ...CLEAR_SELECTION,
       selectedGroupId: groupId,
-      selectedNodeId: null,
-      selectedLineageTableId: null,
-      selectedLineageEdge: null,
-      selectedJoinTableId: null,
-      selectedJoinEdge: null,
-      selectedJoinProjection: null,
       jumpToLineRequest:
-        jumpEditor && grp
-          ? {
-              line: grp.span.startLine,
-              endLine: grp.span.endLine,
-              seq: (state.jumpToLineRequest?.seq ?? 0) + 1,
-            }
-          : state.jumpToLineRequest,
+        jumpEditor && grp ? nextJump(state, grp.span.startLine, grp.span.endLine) : state.jumpToLineRequest,
     }));
   },
 
   selectLineageTable: (tableId) => {
-    set({
-      selectedLineageTableId: tableId,
-      selectedLineageEdge: null,
-      selectedJoinTableId: null,
-      selectedJoinEdge: null,
-      selectedJoinProjection: null,
-      selectedNodeId: null,
-      selectedGroupId: null,
-    });
+    set({ ...CLEAR_SELECTION, selectedLineageTableId: tableId });
   },
 
   selectLineageEdge: (edge) => {
     set((state) => ({
+      ...CLEAR_SELECTION,
       selectedLineageEdge: edge,
-      selectedLineageTableId: null,
-      selectedJoinTableId: null,
-      selectedJoinEdge: null,
-      selectedJoinProjection: null,
-      selectedNodeId: null,
-      selectedGroupId: null,
       jumpToLineRequest:
-        edge && edge.lineNumbers.length > 0
-          ? {
-              line: edge.lineNumbers[0],
-              endLine: edge.lineNumbers[0],
-              seq: (state.jumpToLineRequest?.seq ?? 0) + 1,
-            }
-          : state.jumpToLineRequest,
+        edge && edge.lineNumbers.length > 0 ? nextJump(state, edge.lineNumbers[0]) : state.jumpToLineRequest,
     }));
   },
 
   selectJoinTable: (tableId) => {
     set({
+      ...CLEAR_SELECTION,
       selectedJoinTableId: tableId,
-      selectedJoinEdge: null,
-      selectedJoinProjection: null,
       highlightedProjectionCol: null,
-      selectedLineageTableId: null,
-      selectedLineageEdge: null,
-      selectedNodeId: null,
-      selectedGroupId: null,
     });
   },
 
   selectJoinEdge: (edge) => {
     set((state) => ({
+      ...CLEAR_SELECTION,
       selectedJoinEdge: edge,
-      selectedJoinTableId: null,
-      selectedJoinProjection: null,
-      selectedLineageTableId: null,
-      selectedLineageEdge: null,
-      selectedNodeId: null,
-      selectedGroupId: null,
       jumpToLineRequest:
-        edge && edge.lineNumbers.length > 0
-          ? {
-              line: edge.lineNumbers[0],
-              endLine: edge.lineNumbers[0],
-              seq: (state.jumpToLineRequest?.seq ?? 0) + 1,
-            }
-          : state.jumpToLineRequest,
+        edge && edge.lineNumbers.length > 0 ? nextJump(state, edge.lineNumbers[0]) : state.jumpToLineRequest,
     }));
   },
 
   selectJoinProjection: (proj) => {
-    set({
-      selectedJoinProjection: proj,
-      selectedJoinTableId: null,
-      selectedJoinEdge: null,
-      selectedLineageTableId: null,
-      selectedLineageEdge: null,
-      selectedNodeId: null,
-      selectedGroupId: null,
-    });
+    set({ ...CLEAR_SELECTION, selectedJoinProjection: proj });
   },
 
   setFocusedEntity: (entity) => set({ focusedEntity: entity }),
   setSyncCursorToDiagram: (enabled) => set({ syncCursorToDiagram: enabled }),
   requestJumpToLine: (line, endLine) =>
-    set((state) => ({
-      jumpToLineRequest: {
-        line,
-        endLine: endLine ?? line,
-        seq: (state.jumpToLineRequest?.seq ?? 0) + 1,
-      },
-    })),
+    set((state) => ({ jumpToLineRequest: nextJump(state, line, endLine) })),
   requestFitView: () => set((state) => ({ fitViewSeq: state.fitViewSeq + 1 })),
 }));
