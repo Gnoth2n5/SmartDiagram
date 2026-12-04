@@ -1,6 +1,7 @@
 import ELK, { type ElkExtendedEdge, type ElkNode } from 'elkjs/lib/elk-api.js';
 import elkWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
 import { MarkerType, type Edge, type Node } from '@xyflow/react';
+import type { ElkPoint } from '../components/edges/ElkRoutedEdge';
 import type {
   DataLineageGraph,
   LineageCluster,
@@ -10,6 +11,8 @@ import type {
 } from '../types/flowGraph';
 
 const elk = new ELK({ workerUrl: elkWorkerUrl });
+const LINEAGE_TABLE_WIDTH = 268;
+const LINEAGE_TABLE_HEIGHT = 72;
 
 export type LineageNodeData =
   | {
@@ -54,6 +57,7 @@ export async function layoutLineageGraph(
   const hasBidirectional = visibleEdges.some((e) =>
     visibleEdges.some((o) => o.sourceTableId === e.targetTableId && o.targetTableId === e.sourceTableId)
   );
+  const isDense = lineage.tables.length >= 12 || visibleEdges.length >= 15;
 
   // Compute connected neighborhood when a table is selected
   const connectedIds = new Set<string>();
@@ -77,12 +81,23 @@ export async function layoutLineageGraph(
       children: [],
       layoutOptions: {
         'elk.padding': hasBidirectional
-          ? '[top=46,left=20,bottom=60,right=20]'
-          : '[top=46,left=20,bottom=20,right=20]',
+          ? isDense
+            ? '[top=54,left=36,bottom=72,right=36]'
+            : '[top=48,left=26,bottom=64,right=26]'
+          : isDense
+            ? '[top=54,left=36,bottom=36,right=36]'
+            : '[top=48,left=24,bottom=26,right=24]',
         'elk.algorithm': 'layered',
         'elk.direction': 'RIGHT',
-        'elk.layered.spacing.nodeNodeBetweenLayers': hasIndirect ? '160' : '125',
-        'elk.spacing.nodeNode': '28',
+        'elk.edgeRouting': 'ORTHOGONAL',
+        'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
+        'elk.layered.spacing.nodeNodeBetweenLayers': isDense ? '220' : hasIndirect ? '175' : '150',
+        'elk.spacing.nodeNode': isDense ? '56' : '38',
+        'elk.layered.spacing.edgeNodeBetweenLayers': isDense ? '38' : '28',
+        'elk.layered.spacing.edgeEdgeBetweenLayers': isDense ? '22' : '16',
+        'elk.spacing.edgeNode': isDense ? '32' : '22',
+        'elk.spacing.edgeEdge': isDense ? '20' : '14',
+        'elk.layered.mergeEdges': 'false',
       },
     });
   }
@@ -91,8 +106,8 @@ export async function layoutLineageGraph(
     const parent = clusterMap.get(tbl.clusterId);
     const leaf: ElkNode = {
       id: tbl.id,
-      width: 240,
-      height: 68,
+      width: LINEAGE_TABLE_WIDTH,
+      height: LINEAGE_TABLE_HEIGHT,
     };
     if (parent) {
       parent.children!.push(leaf);
@@ -115,8 +130,14 @@ export async function layoutLineageGraph(
       'elk.direction': 'RIGHT',
       'elk.hierarchyHandling': 'INCLUDE_CHILDREN',
       'elk.edgeRouting': 'ORTHOGONAL',
-      'elk.layered.spacing.nodeNodeBetweenLayers': hasIndirect ? '155' : '130',
-      'elk.spacing.nodeNode': '40',
+      'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
+      'elk.layered.spacing.nodeNodeBetweenLayers': isDense ? '220' : hasIndirect ? '170' : '150',
+      'elk.spacing.nodeNode': isDense ? '56' : '44',
+      'elk.layered.spacing.edgeNodeBetweenLayers': isDense ? '38' : '28',
+      'elk.layered.spacing.edgeEdgeBetweenLayers': isDense ? '22' : '16',
+      'elk.spacing.edgeNode': isDense ? '32' : '22',
+      'elk.spacing.edgeEdge': isDense ? '20' : '14',
+      'elk.layered.mergeEdges': 'false',
     },
     children: Array.from(clusterMap.values()).filter((c) => (c.children?.length ?? 0) > 0),
     edges: elkEdges,
@@ -125,10 +146,13 @@ export async function layoutLineageGraph(
   const laidOut = await elk.layout(rootGraph);
 
   const rfNodes: Node<LineageNodeData>[] = [];
-  const absXMap = new Map<string, number>();
+  const absPosMap = new Map<string, { x: number; y: number }>();
+  absPosMap.set('lineage-root', { x: 0, y: 0 });
 
-  const visit = (item: ElkNode, parentId?: string, offsetX = 0) => {
+  const visit = (item: ElkNode, parentId?: string, offsetX = 0, offsetY = 0) => {
     const absX = offsetX + (item.x ?? 0);
+    const absY = offsetY + (item.y ?? 0);
+    absPosMap.set(item.id, { x: absX, y: absY });
     const cl = clusterLookup.get(item.id);
     if (cl) {
       rfNodes.push({
@@ -148,7 +172,6 @@ export async function layoutLineageGraph(
     } else {
       const tbl = tableLookup.get(item.id);
       if (tbl) {
-        absXMap.set(tbl.id, absX);
         const hasSelection = selectedTableId !== null;
         const isFocused = hasSelection && connectedIds.has(tbl.id);
         const isDimmed = hasSelection && !connectedIds.has(tbl.id);
@@ -161,8 +184,8 @@ export async function layoutLineageGraph(
           selected: tbl.id === selectedTableId,
           zIndex: 20,
           style: {
-            width: item.width ?? 240,
-            height: item.height ?? 68,
+            width: item.width ?? LINEAGE_TABLE_WIDTH,
+            height: item.height ?? LINEAGE_TABLE_HEIGHT,
           },
           data: {
             itemType: 'lineageTable',
@@ -176,16 +199,40 @@ export async function layoutLineageGraph(
 
     if (item.children) {
       for (const ch of item.children) {
-        visit(ch, item.id === 'lineage-root' ? undefined : item.id, absX);
+        visit(ch, item.id === 'lineage-root' ? undefined : item.id, absX, absY);
       }
     }
   };
 
   if (laidOut.children) {
     for (const ch of laidOut.children) {
-      visit(ch, undefined, 0);
+      visit(ch, undefined, 0, 0);
     }
   }
+
+  const elkPointsMap = new Map<string, ElkPoint[]>();
+  const collectElkEdges = (node: ElkNode) => {
+    if (node.edges) {
+      for (const le of node.edges as Array<ElkExtendedEdge & { container?: string }>) {
+        const sec = le.sections?.[0];
+        if (!sec) continue;
+        const containerId = le.container ?? node.id;
+        const offset = absPosMap.get(containerId) ?? { x: 0, y: 0 };
+        const pts: ElkPoint[] = [
+          { x: sec.startPoint.x + offset.x, y: sec.startPoint.y + offset.y },
+          ...(sec.bendPoints ?? []).map((bp) => ({ x: bp.x + offset.x, y: bp.y + offset.y })),
+          { x: sec.endPoint.x + offset.x, y: sec.endPoint.y + offset.y },
+        ];
+        elkPointsMap.set(le.id, pts);
+      }
+    }
+    if (node.children) {
+      for (const ch of node.children) {
+        collectElkEdges(ch);
+      }
+    }
+  };
+  collectElkEdges(laidOut);
 
   const rfEdges: Edge[] = visibleEdges
     .filter((e) => validTableIds.has(e.sourceTableId) && validTableIds.has(e.targetTableId))
@@ -221,7 +268,7 @@ export async function layoutLineageGraph(
       const isBackwardReverse =
         visibleEdges.some(
           (o) => o.sourceTableId === e.targetTableId && o.targetTableId === e.sourceTableId
-        ) && (absXMap.get(e.sourceTableId) ?? 0) > (absXMap.get(e.targetTableId) ?? 0);
+        ) && (absPosMap.get(e.sourceTableId)?.x ?? 0) > (absPosMap.get(e.targetTableId)?.x ?? 0);
 
       return {
         id: e.id,
@@ -232,12 +279,15 @@ export async function layoutLineageGraph(
               sourceHandle: 'bottom-src',
               targetHandle: 'bottom-tgt',
               pathOptions: { offset: 28, borderRadius: 12 },
+              type: 'smoothstep',
+              data: { lineageEdge: e },
             }
-          : {}),
-        type: 'smoothstep',
+          : {
+              type: 'elkRouted',
+              data: { lineageEdge: e, elkPoints: elkPointsMap.get(e.id) },
+            }),
         animated: isRelated && selectedTableId !== null,
         label: `${labelPrefix}${lineHint}`,
-        data: { lineageEdge: e },
         style: {
           stroke,
           strokeWidth: isRelated ? 2 : 1.2,

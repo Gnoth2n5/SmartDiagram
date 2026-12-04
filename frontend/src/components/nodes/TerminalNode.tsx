@@ -4,7 +4,9 @@ import type { DiagramNodeData } from '../../layout/elkLayout';
 
 export function TerminalNode({ data, selected }: NodeProps) {
   const payload = data as Extract<DiagramNodeData, { itemType: 'node' }>;
-  const { flowNode, isDimmed, isFocused } = payload;
+  const { flowNode, isDimmed, isFocused, layoutDirection } = payload;
+  const isHorizontal = layoutDirection === 'RIGHT';
+  const auxHandle = '!w-1.5 !h-1.5 !opacity-0 !pointer-events-none';
 
   if (flowNode.kind === 'triggerEntry') {
     return (
@@ -36,7 +38,20 @@ export function TerminalNode({ data, selected }: NodeProps) {
         <div className="text-[11px] text-fuchsia-200/80 truncate" title={flowNode.subtitle ?? ''}>
           {flowNode.subtitle ?? ''}
         </div>
-        <Handle type="source" position={Position.Bottom} className="!w-2 !h-2 !bg-fuchsia-400 !border-slate-900" />
+        <Handle
+          id="bottom-src"
+          type="source"
+          position={Position.Bottom}
+          className={isHorizontal ? auxHandle : '!w-2 !h-2 !bg-fuchsia-400 !border-slate-900'}
+        />
+        <Handle
+          id="right-src"
+          type="source"
+          position={Position.Right}
+          className={isHorizontal ? '!w-2 !h-2 !bg-fuchsia-400 !border-slate-900' : auxHandle}
+        />
+        <Handle id="left-src" type="source" position={Position.Left} className={auxHandle} />
+        <Handle id="top-src" type="source" position={Position.Top} className={auxHandle} />
       </div>
     );
   }
@@ -60,7 +75,22 @@ export function TerminalNode({ data, selected }: NodeProps) {
       ].join(' ')}
     >
       {!isStart && (
-        <Handle type="target" position={Position.Top} className="!w-2 !h-2 !bg-slate-400 !border-slate-900" />
+        <>
+          <Handle
+            id="top-tgt"
+            type="target"
+            position={Position.Top}
+            className={isHorizontal ? auxHandle : '!w-2 !h-2 !bg-slate-400 !border-slate-900'}
+          />
+          <Handle
+            id="left-tgt"
+            type="target"
+            position={Position.Left}
+            className={isHorizontal ? '!w-2 !h-2 !bg-slate-400 !border-slate-900' : auxHandle}
+          />
+          <Handle id="right-tgt" type="target" position={Position.Right} className={auxHandle} />
+          <Handle id="bottom-tgt" type="target" position={Position.Bottom} className={auxHandle} />
+        </>
       )}
       {isStart ? (
         <Play className="w-3.5 h-3.5 text-emerald-400 shrink-0 fill-emerald-400" />
@@ -71,7 +101,22 @@ export function TerminalNode({ data, selected }: NodeProps) {
         {flowNode.label}
       </span>
       {isStart && (
-        <Handle type="source" position={Position.Bottom} className="!w-2 !h-2 !bg-emerald-400 !border-slate-900" />
+        <>
+          <Handle
+            id="bottom-src"
+            type="source"
+            position={Position.Bottom}
+            className={isHorizontal ? auxHandle : '!w-2 !h-2 !bg-emerald-400 !border-slate-900'}
+          />
+          <Handle
+            id="right-src"
+            type="source"
+            position={Position.Right}
+            className={isHorizontal ? '!w-2 !h-2 !bg-emerald-400 !border-slate-900' : auxHandle}
+          />
+          <Handle id="left-src" type="source" position={Position.Left} className={auxHandle} />
+          <Handle id="top-src" type="source" position={Position.Top} className={auxHandle} />
+        </>
       )}
     </div>
   );

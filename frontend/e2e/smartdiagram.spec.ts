@@ -621,6 +621,8 @@ WHERE
 
     await page.getByTestId('view-joins').click();
     await expect(page.getByTestId('join-table')).toHaveCount(5, { timeout: 15000 });
+    await expect(page.getByTestId('join-view-output')).toBeVisible();
+    await expect(page.getByTestId('join-view-output')).toContainText('V_SHIPPING_SUMMARY');
     await page.waitForTimeout(450);
 
     // Inspect View SELECT output projection panel
@@ -731,5 +733,329 @@ end;`;
       path: path.join(SCREENSHOTS_DIR, '15-oracle-anonymous-indirect-lineage.png'),
       fullPage: false,
     });
+  });
+
+  test('16 - Complex wrapped UNION Oracle View renders View Output card, Branch selector & Filter toggle', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByTestId('btn-parse-now')).toBeVisible();
+
+    const complexViewSql = `CREATE OR REPLACE VIEW V_HOLD_REPORT
+(hold_type, order_no, part_no, geo, asn_date)
+AS
+SELECT "HOLDTYPE", a.mo "MO", "PN", "GEO", "ASN_DATE"
+FROM (
+    SELECT hold.holdtype, hold.mo, ppu.pn, sh.region GEO, asn.createdate ASN_DATE
+    FROM (
+        SELECT DECODE(L.mo, NULL, DECODE(L.usn, NULL, 'PN', 'USN'), 'MO') holdtype, L.mo, L.usn, L.pn, L.plant
+        FROM core_hold L
+        WHERE L.plant = 'P1'
+    ) hold,
+    ship_item ppu, deliv_hdr dh, asn_ctrl asn, sales_hdr sh
+    WHERE hold.usn = ppu.usn(+)
+      AND hold.plant = ppu.plant(+)
+      AND ppu.plant = dh.plant(+)
+      AND ppu.dn = dh.dn(+)
+      AND dh.pack_no = asn.pack_no(+)
+      AND dh.so = sh.so(+)
+      AND NOT EXISTS (
+          SELECT 0 FROM deliv_hdr a, deliv_item b
+          WHERE a.plant = b.plant AND a.dn = b.dn AND b.pn = hold.pn
+      )
+    UNION
+    -- 2.0 CTO Flow
+    SELECT hold.holdtype, hold.mo, ppu.pn, sh.region GEO, asn.createdate ASN_DATE
+    FROM (
+        SELECT DECODE(L.mo, NULL, DECODE(L.usn, NULL, 'PN', 'USN'), 'MO') holdtype, L.mo, L.usn, L.pn, L.plant
+        FROM core_hold L
+        WHERE L.plant = 'P1'
+    ) hold,
+    sfc_pack ppu, deliv_hdr dh, asn_ctrl asn, sales_hdr sh
+    WHERE hold.usn = ppu.usn
+      AND hold.plant = ppu.plant
+      AND ppu.so = dh.so(+)
+      AND dh.pack_no = asn.pack_no(+)
+      AND dh.so = sh.so(+)
+) a, sfc_pack b, sfc_pack c
+WHERE a.usn = b.usn(+)
+  AND a.mo = c.mo(+);`;
+
+    await setWorkspaceTabs(page, [
+      { fileId: 'tab-1', fileName: 'V_HOLD_REPORT.sql', dialect: 'oracle', sql: complexViewSql },
+    ]);
+    await page.waitForTimeout(550);
+    await expect(page.getByTestId('diagnostics-banner')).toHaveCount(0);
+
+    await page.getByTestId('view-joins').click();
+    await expect(page.getByTestId('join-view-output')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByTestId('join-view-output')).toContainText('V_HOLD_REPORT');
+    await expect(page.getByTestId('join-view-output')).toContainText('VIEW · 5 cols');
+
+    // Filter-only NOT EXISTS table (deliv_item) hidden by default, shown when toggled ON
+    await expect(page.locator('[data-testid="join-table"][data-table-name="deliv_item"]')).toHaveCount(0);
+    const filterToggle = page.getByTestId('toggle-filter-joins');
+    await expect(filterToggle).toContainText('NOT EXISTS (1)');
+    await filterToggle.click();
+    await expect(page.locator('[data-testid="join-table"][data-table-name="deliv_item"]')).toHaveCount(1);
+    await expect(page.getByTestId('join-filter-badge')).toBeVisible();
+    await filterToggle.click();
+    await expect(page.locator('[data-testid="join-table"][data-table-name="deliv_item"]')).toHaveCount(0);
+
+    // Branch selector filters to Branch 2 and back to All
+    const branchSelect = page.getByTestId('join-branch-select');
+    await expect(branchSelect).toBeVisible();
+    await branchSelect.selectOption('b_2');
+    await expect(page.locator('[data-testid="join-table"][data-table-name="ship_item"]')).toHaveCount(0);
+    await branchSelect.selectOption('');
+    await expect(page.locator('[data-testid="join-table"][data-table-name="ship_item"]')).toHaveCount(1);
+
+    await page.getByTestId('btn-fit-view').click();
+    await page.waitForTimeout(450);
+
+    await page.screenshot({
+      path: path.join(SCREENSHOTS_DIR, '16-complex-view-joins-output-card.png'),
+      fullPage: false,
+    });
+  });
+
+  test('17 - Toggle SQL Editor pane expands diagram canvas to full width and restores cleanly', async ({
+    page,
+  }) => {
+    await loadProcedureSql(page);
+    const editorPane = page.getByTestId('sql-editor-pane');
+    const toggleBtn = page.getByTestId('btn-toggle-editor');
+    const flowSurface = page.locator('.react-flow').first();
+
+    await expect(editorPane).toBeVisible({ timeout: 10000 });
+    await expect(flowSurface).toBeVisible();
+    await expect(toggleBtn).toHaveAttribute('aria-pressed', 'true');
+
+    const initialEditorBox = await editorPane.boundingBox();
+    const initialCanvasBox = await flowSurface.boundingBox();
+    expect(initialEditorBox).not.toBeNull();
+    expect(initialCanvasBox).not.toBeNull();
+    expect(initialEditorBox!.width).toBeGreaterThan(200);
+
+    // Collapse SQL Editor via toolbar button
+    await toggleBtn.click();
+    await expect(editorPane).toBeHidden();
+    await expect(toggleBtn).toHaveAttribute('aria-pressed', 'false');
+    await page.waitForTimeout(250);
+
+    const expandedCanvasBox = await flowSurface.boundingBox();
+    expect(expandedCanvasBox).not.toBeNull();
+    expect(expandedCanvasBox!.width).toBeGreaterThan(initialCanvasBox!.width + 200);
+
+    // Switch to Lineage view while editor is hidden to verify ELK-routed edges render cleanly
+    await page.getByTestId('view-lineage').click();
+    await expect(page.getByTestId('lineage-table').first()).toBeVisible({ timeout: 8000 });
+    await expect(page.locator('.react-flow__edge-path').first()).toBeAttached();
+    expect(await page.locator('.react-flow__edge-path').count()).toBeGreaterThan(0);
+    await page.waitForTimeout(300);
+
+    await page.screenshot({
+      path: path.join(SCREENSHOTS_DIR, '17-editor-collapsed-lineage-fullscreen.png'),
+      fullPage: false,
+    });
+
+    // Restore SQL Editor via Ctrl+B keyboard shortcut
+    await page.keyboard.press('Control+b');
+    await expect(editorPane).toBeVisible();
+    await expect(toggleBtn).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  test('18 - Export PNG and SVG capture full diagram cleanly and reset loading state', async ({
+    page,
+  }, testInfo) => {
+    await loadProcedureSql(page);
+    const exportBtn = page.getByTestId('btn-export-menu');
+
+    // Export SVG in Execution Flow view
+    await exportBtn.click();
+    const [flowSvgDl] = await Promise.all([
+      page.waitForEvent('download', { timeout: 20000 }),
+      page.getByTestId('export-svg').click(),
+    ]);
+    const flowSvgPath = testInfo.outputPath(flowSvgDl.suggestedFilename());
+    await flowSvgDl.saveAs(flowSvgPath);
+    const flowSvgText = fs.readFileSync(flowSvgPath, 'utf-8');
+    expect(flowSvgText.startsWith('<svg')).toBe(true);
+    expect(flowSvgText.length).toBeLessThan(1_000_000);
+    expect(flowSvgText).toContain('co_employees');
+    expect(flowSvgText).toContain('.react-flow__node');
+    expect(flowSvgText).toContain('bg-slate-900');
+    await expect(exportBtn).toHaveAttribute('aria-busy', 'false');
+    await expect(page.getByTestId('export-error')).toHaveCount(0);
+
+    // Export PNG in Lineage view
+    await page.getByTestId('view-lineage').click();
+    await expect(page.getByTestId('lineage-table').first()).toBeVisible({ timeout: 8000 });
+    await page.waitForTimeout(300);
+
+    await exportBtn.click();
+    const [linPngDl] = await Promise.all([
+      page.waitForEvent('download', { timeout: 20000 }),
+      page.getByTestId('export-png').click(),
+    ]);
+    const linPngPath = testInfo.outputPath(linPngDl.suggestedFilename());
+    await linPngDl.saveAs(linPngPath);
+    const pngBytes = fs.readFileSync(linPngPath);
+    expect(pngBytes.slice(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    expect(pngBytes.length).toBeGreaterThan(20_000);
+    await expect(exportBtn).toHaveAttribute('aria-busy', 'false');
+    await expect(page.getByTestId('export-error')).toHaveCount(0);
+  });
+
+  test('19 - Execution Flow routes False-to-End bypass outside nodes and switches layout modes', async ({
+    page,
+  }) => {
+    const bypassSql = `CREATE PROCEDURE [dbo].[P_Batch_Bypass]
+AS
+BEGIN
+    IF EXISTS (SELECT 1 FROM dbo.t_stage WHERE status = 0)
+    BEGIN
+        INSERT INTO dbo.t_out1 (id) SELECT id FROM dbo.t_stage;
+        INSERT INTO dbo.t_out2 (id) SELECT id FROM dbo.t_stage;
+        INSERT INTO dbo.t_out3 (id) SELECT id FROM dbo.t_stage;
+        INSERT INTO dbo.t_out4 (id) SELECT id FROM dbo.t_stage;
+        UPDATE dbo.t_out5 SET ok = 1;
+        UPDATE dbo.t_out6 SET ok = 1;
+        UPDATE dbo.t_out7 SET ok = 1;
+        DELETE FROM dbo.t_stage WHERE status = 0;
+    END
+END;`;
+
+    await page.goto('/');
+    await setWorkspaceTabs(page, [
+      { fileId: 'tab-bypass', fileName: 'P_Batch_Bypass.sql', dialect: 'tsql', sql: bypassSql },
+    ]);
+    await expect(page.getByTestId('flow-node').first()).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId('flow-group').first()).toBeVisible();
+    await page.waitForTimeout(450);
+
+    await expect(page.getByTestId('flow-layout-vertical')).toHaveAttribute('aria-pressed', 'true');
+
+    // Measure vertical group size and verify False edge routes right outside the group box
+    const vertMetrics = await page.evaluate(() => {
+      const grpEl = document.querySelector('[data-testid="flow-group"]')?.closest('.react-flow__node') as HTMLElement;
+      const m = grpEl.style.transform.match(/translate\(([-\d.]+)px,\s*([-\d.]+)px\)/);
+      const gx = m ? parseFloat(m[1]) : 0;
+      const gw = parseFloat(grpEl.style.width);
+      const gh = parseFloat(grpEl.style.height);
+      const redEdge = Array.from(document.querySelectorAll<SVGGeometryElement>('.react-flow__edge-path')).find((p) => {
+        const s = (p.getAttribute('style') || '').toLowerCase();
+        return s.includes('244, 63, 94') || s.includes('#f43f5e');
+      });
+      const eb = redEdge?.getBBox();
+      return { gw, gh, groupRight: gx + gw, edgeRight: eb ? eb.x + eb.width : 0 };
+    });
+    expect(vertMetrics.edgeRight).toBeGreaterThan(vertMetrics.groupRight + 20);
+
+    // Switch to Compact Multi-Column Snake Grid layout
+    await page.getByTestId('flow-layout-compact').click();
+    await expect(page.getByTestId('flow-layout-compact')).toHaveAttribute('aria-pressed', 'true');
+    await page.waitForTimeout(450);
+
+    const compactMetrics = await page.evaluate(() => {
+      const grpEl = document.querySelector('[data-testid="flow-group"]')?.closest('.react-flow__node') as HTMLElement;
+      const m = grpEl.style.transform.match(/translate\(([-\d.]+)px,\s*([-\d.]+)px\)/);
+      const gx = m ? parseFloat(m[1]) : 0;
+      const gw = parseFloat(grpEl.style.width);
+      const gh = parseFloat(grpEl.style.height);
+      const redEdge = Array.from(document.querySelectorAll<SVGGeometryElement>('.react-flow__edge-path')).find((p) => {
+        const s = (p.getAttribute('style') || '').toLowerCase();
+        return s.includes('244, 63, 94') || s.includes('#f43f5e');
+      });
+      const eb = redEdge?.getBBox();
+      return { gw, gh, groupRight: gx + gw, edgeRight: eb ? eb.x + eb.width : 0 };
+    });
+    expect(compactMetrics.gw).toBeGreaterThan(vertMetrics.gw + 150);
+    expect(compactMetrics.gh).toBeLessThan(vertMetrics.gh - 150);
+    expect(compactMetrics.edgeRight).toBeGreaterThan(compactMetrics.groupRight + 20);
+
+    await page.screenshot({
+      path: path.join(SCREENSHOTS_DIR, '19-flow-compact-grid-and-bypass.png'),
+      fullPage: false,
+    });
+
+    // Switch to Horizontal Left-to-Right layout
+    await page.getByTestId('flow-layout-horizontal').click();
+    await expect(page.getByTestId('flow-layout-horizontal')).toHaveAttribute('aria-pressed', 'true');
+    await page.waitForTimeout(450);
+
+    const startBox = await page.locator('[data-testid="flow-node"][data-node-kind="start"]').first().boundingBox();
+    const endBox = await page.locator('[data-testid="flow-node"][data-node-kind="end"]').first().boundingBox();
+    expect(startBox).not.toBeNull();
+    expect(endBox).not.toBeNull();
+    expect(startBox!.x).toBeLessThan(endBox!.x);
+  });
+
+  test('20 - DML Joins support Statement Selector, Flow-to-Joins deep link, and target context', async ({
+    page,
+  }) => {
+    const dmlJoinsSql = `CREATE PROCEDURE dbo.P_DmlJoinsDemo
+AS
+BEGIN
+    INSERT INTO dbo.target_summary (emp_id, supv_lvl_id, dept_name)
+    SELECT a.emp_id, sub.supv_lvl_id, dept.descr
+    FROM dbo.emp_jobs a
+    LEFT JOIN (
+        SELECT emp_id, supv_lvl_id FROM dbo.emp_supervisors
+    ) sub ON a.emp_id = sub.emp_id
+    LEFT JOIN dbo.org_units dept ON a.dept_id = dept.dept_id;
+
+    UPDATE A
+    SET A.status = B.status,
+        A.dept_name = dept.descr
+    FROM dbo.co_employees A
+    INNER JOIN dbo.co_tempemployees B ON A.emp_id = B.emp_id
+    LEFT JOIN dbo.org_units dept ON A.dept_id = dept.dept_id;
+
+    DELETE A
+    FROM dbo.co_employees A
+    INNER JOIN dbo.staging_resign B ON A.emp_id = B.emp_id;
+END;`;
+
+    await page.goto('/');
+    await setWorkspaceTabs(page, [
+      { fileId: 'tab-dml-joins', fileName: 'P_DmlJoinsDemo.sql', dialect: 'tsql', sql: dmlJoinsSql },
+    ]);
+    await expect(page.getByTestId('flow-node').first()).toBeVisible({ timeout: 10000 });
+    await page.waitForTimeout(350);
+
+    // Click INSERT node in Flow and jump directly to Joins filtered to that statement
+    await page.locator('[data-testid="flow-node"][data-node-kind="insert"]').first().click();
+    const viewJoinsBtn = page.getByTestId('btn-inspect-node-joins');
+    await expect(viewJoinsBtn).toBeVisible();
+    await viewJoinsBtn.click();
+    await page.waitForTimeout(450);
+
+    // Must show Statement Selector selected on INSERT, INSERT TARGET output card, and derived-table join
+    const branchSelect = page.getByTestId('join-branch-select');
+    await expect(branchSelect).toBeVisible();
+    await expect(page.locator('[data-testid="join-view-output"][data-operation-kind="insert"]')).toBeVisible();
+    await expect(page.locator('[data-testid="join-table"][data-table-name="emp_supervisors"]')).toBeVisible();
+
+    // Switch Statement Selector to UPDATE and verify zero phantom "A" table + UPD TARGET badge + UPDATE SET card
+    const updateVal = await branchSelect.locator('option', { hasText: 'UPDATE co_employees' }).getAttribute('value');
+    expect(updateVal).toBeTruthy();
+    await branchSelect.selectOption(updateVal!);
+    await page.waitForTimeout(450);
+
+    await expect(page.locator('[data-testid="join-table"][data-table-name="A"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="join-table"][data-table-name="co_employees"] [data-testid="join-dml-badge"]')).toContainText('UPD TARGET');
+    await expect(page.locator('[data-testid="join-view-output"][data-operation-kind="update"]')).toBeVisible();
+
+    await page.screenshot({
+      path: path.join(SCREENSHOTS_DIR, '20-dml-joins-statement-selector.png'),
+      fullPage: false,
+    });
+
+    // Switch Statement Selector to DELETE and verify DEL TARGET badge on co_employees
+    const deleteVal = await branchSelect.locator('option', { hasText: 'DELETE co_employees' }).getAttribute('value');
+    expect(deleteVal).toBeTruthy();
+    await branchSelect.selectOption(deleteVal!);
+    await page.waitForTimeout(400);
+
+    await expect(page.locator('[data-testid="join-table"][data-table-name="co_employees"] [data-testid="join-dml-badge"]')).toContainText('DEL TARGET');
   });
 });

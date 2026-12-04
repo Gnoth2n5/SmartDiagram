@@ -69,9 +69,12 @@ const GROUP_STYLES: Record<FlowGroupKind, { border: string; headerBg: string; ba
 
 export function GroupContainerNode({ data, selected }: NodeProps) {
   const payload = data as Extract<DiagramNodeData, { itemType: 'group' }>;
-  const { flowGroup, isCollapsed, summary, isDimmed, isFocused } = payload;
+  const { flowGroup, isCollapsed, summary, isDimmed, isFocused, layoutDirection } = payload;
   const toggleGroupCollapse = useDiagramStore((s) => s.toggleGroupCollapse);
   const style = GROUP_STYLES[flowGroup.kind] ?? GROUP_STYLES.batch;
+  const isHorizontal = layoutDirection === 'RIGHT';
+  const auxHandle = '!w-1.5 !h-1.5 !opacity-0 !pointer-events-none';
+  const collapsedVisibleHandle = '!w-2.5 !h-2.5 !bg-cyan-400 !border-slate-900';
 
   return (
     <div
@@ -90,10 +93,19 @@ export function GroupContainerNode({ data, selected }: NodeProps) {
       ].join(' ')}
     >
       <Handle
+        id="top-tgt"
         type="target"
         position={Position.Top}
-        className={isCollapsed ? '!w-2.5 !h-2.5 !bg-cyan-400 !border-slate-900' : '!opacity-0 !pointer-events-none'}
+        className={isCollapsed && !isHorizontal ? collapsedVisibleHandle : auxHandle}
       />
+      <Handle
+        id="left-tgt"
+        type="target"
+        position={Position.Left}
+        className={isCollapsed && isHorizontal ? collapsedVisibleHandle : auxHandle}
+      />
+      <Handle id="right-tgt" type="target" position={Position.Right} className={auxHandle} />
+      <Handle id="bottom-tgt" type="target" position={Position.Bottom} className={auxHandle} />
 
       <div className={`pointer-events-auto flex items-center justify-between gap-2 px-3 py-2 border-b text-xs font-semibold ${style.headerBg}`}>
         <div className="flex items-center gap-1.5 min-w-0">
@@ -138,10 +150,19 @@ export function GroupContainerNode({ data, selected }: NodeProps) {
       )}
 
       <Handle
+        id="bottom-src"
         type="source"
         position={Position.Bottom}
-        className={isCollapsed ? '!w-2.5 !h-2.5 !bg-cyan-400 !border-slate-900' : '!opacity-0 !pointer-events-none'}
+        className={isCollapsed && !isHorizontal ? collapsedVisibleHandle : auxHandle}
       />
+      <Handle
+        id="right-src"
+        type="source"
+        position={Position.Right}
+        className={isCollapsed && isHorizontal ? collapsedVisibleHandle : auxHandle}
+      />
+      <Handle id="left-src" type="source" position={Position.Left} className={auxHandle} />
+      <Handle id="top-src" type="source" position={Position.Top} className={auxHandle} />
     </div>
   );
 }

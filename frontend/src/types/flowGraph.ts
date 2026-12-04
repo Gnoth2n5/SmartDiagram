@@ -223,12 +223,34 @@ export interface SelectedColumnInfo {
   sourceTable: string | null;
   sourceColumn: string | null;
   line: number;
+  sourceColumns?: string[] | null;
+  isComputed?: boolean;
+}
+
+export interface TableSelectedColumn {
+  sourceColumn: string;
+  outputName: string | null;
+  isComputed?: boolean;
+}
+
+export interface JoinBranchSummary {
+  id: string;
+  label: string;
+  startLine: number;
+  tableCount: number;
+  edgeCount: number;
+  statementKind?: string | null;
+  targetTable?: string | null;
+  nodeId?: string | null;
 }
 
 export interface ViewProjectionSummary {
   viewName: string;
   columns: SelectedColumnInfo[];
   startLine: number;
+  operationKind?: string | null;
+  branchId?: string | null;
+  targetTableName?: string | null;
 }
 
 export interface JoinTableNode {
@@ -242,6 +264,10 @@ export interface JoinTableNode {
   joinColumns: string[];
   isView: boolean;
   selectedColumns?: string[] | null;
+  isFilterOnly?: boolean;
+  selectedColumnMappings?: TableSelectedColumn[] | null;
+  branchIds?: string[] | null;
+  dmlOperations?: string[] | null;
 }
 
 export interface JoinGraphEdge {
@@ -252,12 +278,15 @@ export interface JoinGraphEdge {
   isOracleOuterPlus: boolean;
   columnPairs: JoinColumnPair[];
   lineNumbers: number[];
+  isFilterSubquery?: boolean;
+  branchIds?: string[] | null;
 }
 
 export interface JoinGraph {
   tables: JoinTableNode[];
   edges: JoinGraphEdge[];
   projections?: ViewProjectionSummary[] | null;
+  branches?: JoinBranchSummary[] | null;
 }
 
 export interface FlowGraphDocument {

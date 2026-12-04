@@ -331,6 +331,125 @@ internal sealed class ProceduralFlowParserBase
                 AddEdge(startId, endId, FlowEdgeKind.Sequential, null);
             }
         }
+        else if (branches.Count == 1 && TrySplitWrappedUnionView(branches[0].Tokens) is { } wrapped)
+        {
+            var (innerBranches, subAlias, outerSkeleton) = wrapped;
+            var derivedAnchors = new Dictionary<string, TableReference>(StringComparer.OrdinalIgnoreCase);
+            var derivedProjs = new Dictionary<string, IReadOnlyList<SelectedColumnInfo>>(StringComparer.OrdinalIgnoreCase);
+            var derivedKey = !string.IsNullOrWhiteSpace(subAlias) ? subAlias : ProceduralDmlExtractor.DerivedPlaceholderToken;
+
+            var innerNodeIds = new List<string>();
+            for (var idx = 0; idx < innerBranches.Count; idx++)
+            {
+                var (innerTokens, setOp) = innerBranches[idx];
+                if (innerTokens.Count == 0) continue;
+
+                var branchIdStr = $"b_{idx + 1}";
+                var innerSpan = SpanFromSlice(innerTokens);
+                var leadingComment = ClaimLeadingComment(innerSpan.StartLine);
+                var branchLabel = BuildBranchLabel(idx + 1, leadingComment);
+
+                var ext = ProceduralDmlExtractor.Extract(
+                    innerTokens, inTriggerContext: false, externalCteNames: cteNames, branchId: branchIdStr);
+                var tables = new List<TableReference> { viewTargetRef };
+                tables.AddRange(ext.Tables);
+
+                if (idx == 0)
+                {
+                    if (ext.PrimaryAnchor is { } anchor)
+                    {
+                        derivedAnchors[derivedKey] = anchor;
+                    }
+                    if (ext.SelectedColumns is { Count: > 0 } cols)
+                    {
+                        derivedProjs[derivedKey] = cols;
+                    }
+                }
+
+                var allSources = ext.Tables
+                    .Where(t => !string.Equals(t.FullName, viewName, StringComparison.OrdinalIgnoreCase))
+                    .Select(t => t.TableName)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                var srcPreview = allSources.Take(3).ToList();
+                var srcExtra = allSources.Count > 3 ? $" (+{allSources.Count - 3})" : string.Empty;
+
+                var subParts = new List<string>();
+                if (!string.IsNullOrWhiteSpace(setOp)) subParts.Add(setOp);
+                if (srcPreview.Count > 0) subParts.Add($"← {string.Join(", ", srcPreview)}{srcExtra}");
+                var subtitle = subParts.Count > 0 ? string.Join(" · ", subParts) : "UNION Branch";
+
+                var innerId = $"n_{++_nodeSeq}";
+                _nodes.Add(new FlowNode(
+                    Id: innerId,
+                    Kind: FlowNodeKind.Select,
+                    Label: $"{branchLabel} → {tableName}",
+                    Subtitle: subtitle,
+                    ParentGroupId: null,
+                    TargetTable: viewTargetRef,
+                    Tables: tables,
+                    SqlSnippet: SliceSql(innerSpan, 220),
+                    LeadingComment: leadingComment,
+                    Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null,
+                        ext.JoinRelations, ext.SelectedColumns, ext.SelectedColumnsByTable, branchIdStr, branchLabel),
+                    Span: innerSpan,
+                    IsNoise: false));
+
+                innerNodeIds.Add(innerId);
+                AddEdge(startId, innerId, FlowEdgeKind.Sequential, null);
+            }
+
+            var outerSpan = SpanFromSlice(branches[0].Tokens);
+            var outerExt = ProceduralDmlExtractor.Extract(
+                outerSkeleton,
+                inTriggerContext: false,
+                externalCteNames: cteNames,
+                branchId: "outer",
+                externalDerivedAnchors: derivedAnchors,
+                externalDerivedProjections: derivedProjs);
+            var outerTables = new List<TableReference> { viewTargetRef };
+            outerTables.AddRange(outerExt.Tables);
+
+            var outerProjections = outerExt.SelectedColumns;
+            if (viewColumns is { Count: > 0 } && outerProjections is { Count: > 0 })
+            {
+                outerProjections = outerProjections
+                    .Select((c, ci) => ci < viewColumns.Count ? c with { OutputName = viewColumns[ci] } : c)
+                    .ToList();
+            }
+
+            var outerSources = outerExt.Tables
+                .Where(t => !string.Equals(t.FullName, viewName, StringComparison.OrdinalIgnoreCase))
+                .Select(t => t.TableName)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(3)
+                .ToList();
+            var outerId = $"n_{++_nodeSeq}";
+            _nodes.Add(new FlowNode(
+                Id: outerId,
+                Kind: FlowNodeKind.Select,
+                Label: $"Outer SELECT → {tableName}",
+                Subtitle: outerSources.Count > 0 ? $"← {string.Join(", ", outerSources)}" : "View Output",
+                ParentGroupId: null,
+                TargetTable: viewTargetRef,
+                Tables: outerTables,
+                SqlSnippet: SliceSql(outerSpan, 220),
+                LeadingComment: ClaimLeadingComment(outerSpan.StartLine),
+                Details: new NodeDetails(null, outerExt.Joins, outerExt.WhereSummary, null, false, null, null,
+                    outerExt.JoinRelations, outerProjections, outerExt.SelectedColumnsByTable, "outer", "Outer SELECT"),
+                Span: outerSpan,
+                IsNoise: false));
+
+            foreach (var iId in innerNodeIds)
+            {
+                AddEdge(iId, outerId, FlowEdgeKind.Sequential, null);
+            }
+            if (innerNodeIds.Count == 0)
+            {
+                AddEdge(startId, outerId, FlowEdgeKind.Sequential, null);
+            }
+            AddEdge(outerId, endId, FlowEdgeKind.Sequential, null);
+        }
         else
         {
             var isMulti = branches.Count > 1;
@@ -339,8 +458,12 @@ internal sealed class ProceduralFlowParserBase
                 var (branchTokens, setOp) = branches[idx];
                 if (branchTokens.Count == 0) continue;
 
+                var branchIdStr = isMulti ? $"b_{idx + 1}" : null;
                 var branchSpan = SpanFromSlice(branchTokens);
-                var ext = ProceduralDmlExtractor.Extract(branchTokens, inTriggerContext: false, externalCteNames: cteNames);
+                var leadingComment = ClaimLeadingComment(branchSpan.StartLine);
+                var branchLabel = isMulti ? BuildBranchLabel(idx + 1, leadingComment) : null;
+                var ext = ProceduralDmlExtractor.Extract(
+                    branchTokens, inTriggerContext: false, externalCteNames: cteNames, branchId: branchIdStr);
                 var tables = new List<TableReference> { viewTargetRef };
                 tables.AddRange(ext.Tables);
 
@@ -352,8 +475,8 @@ internal sealed class ProceduralFlowParserBase
                 var srcPreview = allSources.Take(3).ToList();
                 var srcExtra = allSources.Count > 3 ? $" (+{allSources.Count - 3})" : string.Empty;
 
-                var branchLabel = isMulti
-                    ? $"Branch {idx + 1} → {tableName}"
+                var label = isMulti
+                    ? $"{branchLabel} → {tableName}"
                     : $"SELECT → {tableName}";
                 var subParts = new List<string>();
                 if (!string.IsNullOrWhiteSpace(setOp)) subParts.Add(setOp);
@@ -372,14 +495,15 @@ internal sealed class ProceduralFlowParserBase
                 _nodes.Add(new FlowNode(
                     Id: branchId,
                     Kind: FlowNodeKind.Select,
-                    Label: branchLabel,
+                    Label: label,
                     Subtitle: subtitle,
                     ParentGroupId: null,
                     TargetTable: viewTargetRef,
                     Tables: tables,
                     SqlSnippet: SliceSql(branchSpan, 220),
-                    LeadingComment: ClaimLeadingComment(branchSpan.StartLine),
-                    Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null, ext.JoinRelations, branchProjections, ext.SelectedColumnsByTable),
+                    LeadingComment: leadingComment,
+                    Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null,
+                        ext.JoinRelations, branchProjections, ext.SelectedColumnsByTable, branchIdStr, branchLabel),
                     Span: branchSpan,
                     IsNoise: false));
 
@@ -415,6 +539,81 @@ internal sealed class ProceduralFlowParserBase
         }
 
         AddEndNodeWithId(endId, "End View", new SourceSpan(objectSpan.EndLine, 1, objectSpan.EndLine, 1, objectSpan.StartOffset + objectSpan.Length, 0));
+    }
+
+    private static string BuildBranchLabel(int index, string? leadingComment)
+    {
+        if (string.IsNullOrWhiteSpace(leadingComment))
+        {
+            return $"Branch {index}";
+        }
+
+        var clean = leadingComment
+            .Replace("--", " ")
+            .Replace("/*", " ")
+            .Replace("*/", " ")
+            .Trim();
+        clean = string.Join(' ', clean.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (string.IsNullOrWhiteSpace(clean) || clean.Contains("??"))
+        {
+            return $"Branch {index}";
+        }
+        return Collapse(clean, 24);
+    }
+
+    private static (List<(List<SqlToken> Tokens, string? SetOpLabel)> InnerBranches, string? SubAlias, List<SqlToken> OuterSkeleton)?
+        TrySplitWrappedUnionView(IReadOnlyList<SqlToken> outerTokens)
+    {
+        var depth = 0;
+        var fromIdx = -1;
+        for (var i = 0; i < outerTokens.Count; i++)
+        {
+            if (outerTokens[i].IsSymbol("(")) depth++;
+            else if (outerTokens[i].IsSymbol(")")) depth = Math.Max(0, depth - 1);
+            else if (depth == 0 && outerTokens[i].IsKeyword("FROM"))
+            {
+                fromIdx = i;
+                break;
+            }
+        }
+
+        if (fromIdx < 0 || fromIdx + 1 >= outerTokens.Count || !outerTokens[fromIdx + 1].IsSymbol("("))
+        {
+            return null;
+        }
+
+        var openIdx = fromIdx + 1;
+        var closeIdx = ProceduralDmlExtractor.FindMatchingParen(outerTokens, openIdx);
+        if (closeIdx <= openIdx)
+        {
+            return null;
+        }
+
+        var innerRaw = UnwrapOuterParens(outerTokens.Skip(openIdx + 1).Take(closeIdx - openIdx - 1).ToList()).ToList();
+        var innerBranches = SplitViewBranches(innerRaw);
+        if (innerBranches.Count < 2)
+        {
+            return null;
+        }
+
+        var afterIdx = closeIdx + 1;
+        var subAlias = ProceduralDmlExtractor.ReadOptionalAlias(outerTokens, ref afterIdx);
+
+        var placeholderTok = new SqlToken(
+            SqlTokenKind.Word,
+            ProceduralDmlExtractor.DerivedPlaceholderToken,
+            ProceduralDmlExtractor.DerivedPlaceholderToken,
+            outerTokens[openIdx].Line,
+            outerTokens[openIdx].Column,
+            outerTokens[openIdx].Offset,
+            1);
+
+        var skeleton = new List<SqlToken>(outerTokens.Count - (closeIdx - openIdx));
+        for (var i = 0; i < openIdx; i++) skeleton.Add(outerTokens[i]);
+        skeleton.Add(placeholderTok);
+        for (var i = closeIdx + 1; i < outerTokens.Count; i++) skeleton.Add(outerTokens[i]);
+
+        return (innerBranches, subAlias, skeleton);
     }
 
     private static IReadOnlyList<SqlToken> UnwrapOuterParens(IReadOnlyList<SqlToken> tokens)

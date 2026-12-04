@@ -43,7 +43,10 @@ const KIND_STYLES: Record<FlowNodeKind, KindStyle> = {
 
 export function StatementNode({ data, selected }: NodeProps) {
   const payload = data as Extract<DiagramNodeData, { itemType: 'node' }>;
-  const { flowNode, links = [], isDimmed, isFocused } = payload;
+  const { flowNode, links = [], isDimmed, isFocused, layoutDirection } = payload;
+  const isHorizontal = layoutDirection === 'RIGHT';
+  const auxHandle = '!w-1.5 !h-1.5 !opacity-0 !pointer-events-none';
+  const visibleHandle = '!w-2 !h-2 !bg-slate-400 !border-slate-900';
   const { expandedLinkIds, toggleExpandLink, drillDownToLink } = useDiagramStore();
   const style = KIND_STYLES[flowNode.kind] ?? KIND_STYLES.other;
   const qualifier = flowNode.targetTable?.server ?? flowNode.targetTable?.database;
@@ -64,7 +67,20 @@ export function StatementNode({ data, selected }: NodeProps) {
         isDimmed ? 'opacity-20' : '',
       ].join(' ')}
     >
-      <Handle type="target" position={Position.Top} className="!w-2 !h-2 !bg-slate-400 !border-slate-900" />
+      <Handle
+        id="top-tgt"
+        type="target"
+        position={Position.Top}
+        className={isHorizontal ? auxHandle : visibleHandle}
+      />
+      <Handle
+        id="left-tgt"
+        type="target"
+        position={Position.Left}
+        className={isHorizontal ? visibleHandle : auxHandle}
+      />
+      <Handle id="right-tgt" type="target" position={Position.Right} className={auxHandle} />
+      <Handle id="bottom-tgt" type="target" position={Position.Bottom} className={auxHandle} />
 
       <div className="flex items-center justify-between gap-1.5 min-w-0">
         <div className="flex items-center gap-1.5 min-w-0">
@@ -166,7 +182,20 @@ export function StatementNode({ data, selected }: NodeProps) {
         </div>
       )}
 
-      <Handle type="source" position={Position.Bottom} className="!w-2 !h-2 !bg-slate-400 !border-slate-900" />
+      <Handle
+        id="bottom-src"
+        type="source"
+        position={Position.Bottom}
+        className={isHorizontal ? auxHandle : visibleHandle}
+      />
+      <Handle
+        id="right-src"
+        type="source"
+        position={Position.Right}
+        className={isHorizontal ? visibleHandle : auxHandle}
+      />
+      <Handle id="left-src" type="source" position={Position.Left} className={auxHandle} />
+      <Handle id="top-src" type="source" position={Position.Top} className={auxHandle} />
     </div>
   );
 }

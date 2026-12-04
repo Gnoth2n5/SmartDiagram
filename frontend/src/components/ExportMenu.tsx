@@ -9,6 +9,7 @@ import {
   FileImage,
   FileJson,
   FileText,
+  Loader2,
   Upload,
   X,
 } from 'lucide-react';
@@ -23,11 +24,23 @@ import {
 import { useDiagramStore } from '../store/useDiagramStore';
 
 export function ExportMenu() {
-  const { getNodes } = useReactFlow();
-  const { document, workspaceResult, tabs, activeTabId, viewMode, importWorkspaceTabs } =
-    useDiagramStore();
+  const { getNodes, getEdges, getNodesBounds } = useReactFlow();
+  const {
+    document,
+    workspaceResult,
+    tabs,
+    activeTabId,
+    viewMode,
+    filters,
+    showIndirectLineage,
+    showFilterJoinSubqueries,
+    selectedJoinBranchId,
+    importWorkspaceTabs,
+  } = useDiagramStore();
 
   const [open, setOpen] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<'png' | 'svg' | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [previewMode, setPreviewMode] = useState<'mermaid' | 'markdown' | null>(null);
   const [copied, setCopied] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -57,12 +70,50 @@ export function ExportMenu() {
     '_'
   );
 
+  const exportTextOptions = {
+    filters,
+    showIndirectLineage,
+    showFilterJoinSubqueries,
+    selectedJoinBranchId,
+    fallbackLineage: workspaceResult?.globalLineage ?? null,
+  };
+
   const previewText =
     document && previewMode
       ? previewMode === 'mermaid'
-        ? generateMermaid(document, viewMode)
-        : generateMarkdownReport(document, activeTab?.fileName ?? 'sql', workspaceResult, viewMode)
+        ? generateMermaid(document, viewMode, exportTextOptions)
+        : generateMarkdownReport(
+            document,
+            activeTab?.fileName ?? 'sql',
+            workspaceResult,
+            viewMode,
+            exportTextOptions
+          )
       : '';
+
+  const handleImageExport = async (format: 'png' | 'svg') => {
+    if (exportingFormat) return;
+    setOpen(false);
+    setExportError(null);
+    setExportingFormat(format);
+    try {
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      );
+      const nodes = getNodes();
+      const edges = getEdges();
+      await exportDiagramImage(format, {
+        nodes,
+        edges,
+        nodesBounds: getNodesBounds(nodes),
+        fileBaseName: `${fileBase}_${viewMode}`,
+      });
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'Export failed.');
+    } finally {
+      setExportingFormat(null);
+    }
+  };
 
   const handleCopy = async () => {
     try {
@@ -81,13 +132,47 @@ export function ExportMenu() {
           type="button"
           data-testid="btn-export-menu"
           aria-expanded={open}
+          aria-busy={Boolean(exportingFormat)}
+          data-exporting={exportingFormat ?? ''}
+          disabled={Boolean(exportingFormat)}
           onClick={() => setOpen((v) => !v)}
-          className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+          className={[
+            'flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium border transition-colors',
+            exportingFormat
+              ? 'bg-cyan-500/15 text-cyan-200 border-cyan-500/40 cursor-wait'
+              : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700 cursor-pointer',
+          ].join(' ')}
         >
-          <Download className="w-3.5 h-3.5 text-cyan-400" />
-          Export
-          <ChevronDown className="w-3 h-3 text-slate-400" />
+          {exportingFormat ? (
+            <>
+              <Loader2 className="w-3.5 h-3.5 text-cyan-400 animate-spin" />
+              <span>{exportingFormat === 'png' ? 'Exporting PNG…' : 'Exporting SVG…'}</span>
+            </>
+          ) : (
+            <>
+              <Download className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Export</span>
+              <ChevronDown className="w-3 h-3 text-slate-400" />
+            </>
+          )}
         </button>
+
+        {exportError && (
+          <div
+            data-testid="export-error"
+            className="absolute right-0 mt-1.5 w-64 rounded-lg bg-rose-950/95 border border-rose-500/60 shadow-xl px-3 py-2 z-50 text-[11px] text-rose-200 flex items-start justify-between gap-2"
+          >
+            <span>{exportError}</span>
+            <button
+              type="button"
+              onClick={() => setExportError(null)}
+              className="text-rose-300 hover:text-white shrink-0 cursor-pointer"
+              aria-label="Dismiss export error"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {open && (
           <div
@@ -98,8 +183,7 @@ export function ExportMenu() {
               type="button"
               data-testid="export-png"
               onClick={() => {
-                setOpen(false);
-                void exportDiagramImage('png', getNodes(), fileBase);
+                void handleImageExport('png');
               }}
               className="w-full px-3 py-1.5 text-left hover:bg-slate-800 text-slate-200 flex items-center gap-2 cursor-pointer"
             >
@@ -111,8 +195,7 @@ export function ExportMenu() {
               type="button"
               data-testid="export-svg"
               onClick={() => {
-                setOpen(false);
-                void exportDiagramImage('svg', getNodes(), fileBase);
+                void handleImageExport('svg');
               }}
               className="w-full px-3 py-1.5 text-left hover:bg-slate-800 text-slate-200 flex items-center gap-2 cursor-pointer"
             >
@@ -256,7 +339,7 @@ export function ExportMenu() {
                 onClick={() =>
                   downloadTextFile(
                     previewText,
-                    previewMode === 'mermaid' ? `${fileBase}.mmd` : `${fileBase}_report.md`
+                    previewMode === 'mermaid' ? `${fileBase}_${viewMode}.mmd` : `${fileBase}_${viewMode}_report.md`
                   )
                 }
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-medium cursor-pointer"

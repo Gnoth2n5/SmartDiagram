@@ -13,6 +13,8 @@ import {
 } from '../api/parseClient';
 import { loadWorkspaceFromDb, saveWorkspaceToDb } from '../storage/workspaceDb';
 
+export type FlowLayoutMode = 'vertical' | 'compact' | 'horizontal';
+
 export interface NoiseFilters {
   showPrint: boolean;
   showSet: boolean;
@@ -66,6 +68,7 @@ interface DiagramState {
   document: FlowGraphDocument | null;
 
   viewMode: 'execution' | 'lineage' | 'joins';
+  flowLayoutMode: FlowLayoutMode;
   expandedLinkIds: string[];
   breadcrumbStack: BreadcrumbItem[];
 
@@ -73,6 +76,9 @@ interface DiagramState {
   error: string | null;
   filters: NoiseFilters;
   showIndirectLineage: boolean;
+  showFilterJoinSubqueries: boolean;
+  selectedJoinBranchId: string | null;
+  highlightedProjectionCol: string | null;
   collapsedGroupIds: string[];
   selectedNodeId: string | null;
   selectedGroupId: string | null;
@@ -83,6 +89,7 @@ interface DiagramState {
   selectedJoinProjection: ViewProjectionSummary | null;
   focusedEntity: FocusedEntity | null;
   syncCursorToDiagram: boolean;
+  showSqlEditor: boolean;
   jumpToLineRequest: { line: number; endLine: number; seq: number } | null;
   fitViewSeq: number;
 
@@ -99,12 +106,16 @@ interface DiagramState {
   importWorkspaceTabs: (tabs: WorkspaceFileInput[]) => Promise<void>;
 
   setViewMode: (mode: 'execution' | 'lineage' | 'joins') => void;
+  setFlowLayoutMode: (mode: FlowLayoutMode) => void;
   toggleExpandLink: (linkId: string) => void;
   drillDownToLink: (targetFileId: string, targetObjectName: string, sourceNodeId?: string) => void;
   navigateBreadcrumb: (index: number) => void;
 
   toggleFilter: (key: keyof NoiseFilters) => void;
   toggleIndirectLineage: () => void;
+  toggleFilterJoinSubqueries: () => void;
+  setSelectedJoinBranchId: (branchId: string | null) => void;
+  setHighlightedProjectionCol: (colName: string | null) => void;
   toggleGroupCollapse: (groupId: string) => void;
   collapseAllGroups: () => void;
   expandAllGroups: () => void;
@@ -117,6 +128,8 @@ interface DiagramState {
   selectJoinProjection: (proj: ViewProjectionSummary | null) => void;
   setFocusedEntity: (entity: FocusedEntity | null) => void;
   setSyncCursorToDiagram: (enabled: boolean) => void;
+  toggleSqlEditor: () => void;
+  inspectNodeJoins: (nodeId: string) => void;
   requestJumpToLine: (line: number, endLine?: number) => void;
 }
 
@@ -130,6 +143,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
   document: null,
 
   viewMode: 'execution',
+  flowLayoutMode: 'vertical',
   expandedLinkIds: [],
   breadcrumbStack: [],
 
@@ -143,6 +157,9 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
     showCommentedBlocks: false,
   },
   showIndirectLineage: true,
+  showFilterJoinSubqueries: false,
+  selectedJoinBranchId: null,
+  highlightedProjectionCol: null,
   collapsedGroupIds: [],
   selectedNodeId: null,
   selectedGroupId: null,
@@ -153,6 +170,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
   selectedJoinProjection: null,
   focusedEntity: null,
   syncCursorToDiagram: true,
+  showSqlEditor: true,
   jumpToLineRequest: null,
   fitViewSeq: 0,
 
@@ -358,6 +376,8 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
       selectedJoinTableId: null,
       selectedJoinEdge: null,
       selectedJoinProjection: null,
+      selectedJoinBranchId: null,
+      highlightedProjectionCol: null,
       fitViewSeq: state.fitViewSeq + 1,
     })),
 
@@ -427,6 +447,48 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
 
   toggleIndirectLineage: () => {
     set((state) => ({ showIndirectLineage: !state.showIndirectLineage }));
+  },
+
+  toggleFilterJoinSubqueries: () => {
+    set((state) => ({ showFilterJoinSubqueries: !state.showFilterJoinSubqueries }));
+  },
+
+  setSelectedJoinBranchId: (branchId) => {
+    set({
+      selectedJoinBranchId: branchId,
+      selectedJoinTableId: null,
+      selectedJoinEdge: null,
+    });
+  },
+
+  setHighlightedProjectionCol: (colName) => {
+    set({ highlightedProjectionCol: colName });
+  },
+
+  toggleSqlEditor: () => {
+    set((state) => ({ showSqlEditor: !state.showSqlEditor }));
+  },
+
+  setFlowLayoutMode: (mode) => {
+    set({ flowLayoutMode: mode });
+  },
+
+  inspectNodeJoins: (nodeId) => {
+    const { document } = get();
+    const branches = document?.joinGraph?.branches ?? [];
+    const matched = branches.find(
+      (b) => b.nodeId === nodeId || b.id === `stmt_${nodeId}`
+    );
+    set((state) => ({
+      viewMode: 'joins',
+      selectedJoinBranchId: matched?.id ?? null,
+      selectedNodeId: null,
+      selectedGroupId: null,
+      selectedJoinTableId: null,
+      selectedJoinEdge: null,
+      selectedJoinProjection: null,
+      fitViewSeq: state.fitViewSeq + 1,
+    }));
   },
 
   toggleGroupCollapse: (groupId) => {
@@ -531,6 +593,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
       selectedJoinTableId: tableId,
       selectedJoinEdge: null,
       selectedJoinProjection: null,
+      highlightedProjectionCol: null,
       selectedLineageTableId: null,
       selectedLineageEdge: null,
       selectedNodeId: null,
