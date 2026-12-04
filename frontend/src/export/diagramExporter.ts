@@ -105,15 +105,32 @@ export function generateMermaid(
       );
     }
 
-    for (const proj of jg.projections ?? []) {
-      const projId = sanitizeId(`view_output_${proj.viewName}`);
+    const activeProjections = branchId
+      ? (jg.projections ?? []).filter((p) => !p.branchId || p.branchId === branchId)
+      : (jg.projections ?? []).filter(
+          (p, _, arr) =>
+            arr.length === 1 || !p.operationKind || p.operationKind === 'view' || p.operationKind === 'select'
+        );
+
+    for (const proj of activeProjections) {
+      const projId = sanitizeId(`view_output_${proj.viewName}_${proj.startLine}`);
+      const opTitle =
+        proj.operationKind === 'insert'
+          ? 'INSERT TARGET'
+          : proj.operationKind === 'update'
+            ? 'UPDATE SET'
+            : proj.operationKind === 'delete'
+              ? 'DELETE TARGET'
+              : proj.operationKind === 'merge'
+                ? 'MERGE TARGET'
+                : 'VIEW OUTPUT';
       const colPreview = proj.columns
         .slice(0, 8)
         .map((c) => c.outputName)
         .join(', ');
       const more = proj.columns.length > 8 ? ` (+${proj.columns.length - 8} more)` : '';
       lines.push(
-        `    ${projId}[["VIEW OUTPUT: ${escapeMermaidText(proj.viewName)} (${proj.columns.length} cols)${colPreview ? ` — ${escapeMermaidText(colPreview + more)}` : ''}"]]`
+        `    ${projId}[["${opTitle}: ${escapeMermaidText(proj.viewName)} (${proj.columns.length} cols)${colPreview ? ` — ${escapeMermaidText(colPreview + more)}` : ''}"]]`
       );
       const linkedSources = new Set<string>();
       for (const col of proj.columns) {
@@ -123,7 +140,7 @@ export function generateMermaid(
         );
         if (match && !linkedSources.has(match.id)) {
           linkedSources.add(match.id);
-          lines.push(`    ${sanitizeId(match.id)} -.->|"SELECT"| ${projId}`);
+          lines.push(`    ${sanitizeId(match.id)} -.->|"${proj.operationKind === 'insert' ? 'INSERT' : 'SELECT'}"| ${projId}`);
         }
       }
     }
@@ -339,10 +356,24 @@ export function generateMarkdownReport(
       }
     }
 
-    for (const proj of jg.projections ?? []) {
+    const exportProjections = branchId
+      ? (jg.projections ?? []).filter((p) => !p.branchId || p.branchId === branchId)
+      : (jg.projections ?? []).filter(
+          (p, _, arr) =>
+            arr.length === 1 || !p.operationKind || p.operationKind === 'view' || p.operationKind === 'select'
+        );
+
+    for (const proj of exportProjections) {
+      if (proj.columns.length === 0) continue;
+      const heading =
+        proj.operationKind === 'insert'
+          ? `INSERT Target Columns (\`${proj.viewName}\`)`
+          : proj.operationKind === 'update'
+            ? `UPDATE SET Columns (\`${proj.viewName}\`)`
+            : `View Output Columns (\`${proj.viewName}\`)`;
       lines.push(
         '',
-        `## View Output Columns (\`${proj.viewName}\`)`,
+        `## ${heading}`,
         '',
         '| Column | Source Table | Source Column | Expression | Line |',
         '| :--- | :--- | :--- | :--- | ---: |'

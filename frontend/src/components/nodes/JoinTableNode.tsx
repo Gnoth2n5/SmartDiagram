@@ -2,9 +2,32 @@ import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { Eye, Filter, KeyRound, Sparkles, Table2 } from 'lucide-react';
 import type { JoinTableNodeData } from '../../layout/joinsLayout';
 
+const DML_BADGE_MAP: Record<string, { label: string; cls: string; border: string }> = {
+  delete: {
+    label: 'DEL TARGET',
+    cls: 'bg-rose-500/20 text-rose-200 border-rose-500/50',
+    border: 'border-rose-500/60',
+  },
+  update: {
+    label: 'UPD TARGET',
+    cls: 'bg-sky-500/20 text-sky-200 border-sky-500/50',
+    border: 'border-sky-500/60',
+  },
+  insert: {
+    label: 'INS TARGET',
+    cls: 'bg-emerald-500/20 text-emerald-200 border-emerald-500/50',
+    border: 'border-emerald-500/60',
+  },
+  merge: {
+    label: 'MRG TARGET',
+    cls: 'bg-teal-500/20 text-teal-200 border-teal-500/50',
+    border: 'border-teal-500/60',
+  },
+};
+
 export function JoinTableNode({ data, selected }: NodeProps) {
   const payload = data as JoinTableNodeData;
-  const { table, isFocused, isDimmed } = payload;
+  const { table, isFocused, isDimmed, activeDmlOp } = payload;
   const visibleKeys = table.joinColumns.slice(0, 5);
   const extraKeys = Math.max(0, table.joinColumns.length - visibleKeys.length);
 
@@ -19,19 +42,24 @@ export function JoinTableNode({ data, selected }: NodeProps) {
   const visibleSelected = mappings.slice(0, 5);
   const extraSelected = Math.max(0, mappings.length - visibleSelected.length);
   const isFilterOnly = Boolean(table.isFilterOnly);
+  const resolvedDmlOp = activeDmlOp ?? table.dmlOperations?.[0] ?? null;
+  const dmlMeta = resolvedDmlOp ? DML_BADGE_MAP[resolvedDmlOp.toLowerCase()] : undefined;
 
   return (
     <div
       data-testid="join-table"
       data-table-name={table.tableName}
       data-filter-only={isFilterOnly ? 'true' : 'false'}
+      data-dml-target={resolvedDmlOp ?? ''}
       data-dimmed={isDimmed ? 'true' : 'false'}
       data-focused={isFocused ? 'true' : 'false'}
       className={[
         'w-full h-full rounded-lg shadow-md flex flex-col overflow-hidden transition-all select-none border',
         isFilterOnly
           ? 'bg-slate-900/80 border-purple-500/45'
-          : 'bg-slate-900/95 border-slate-700',
+          : dmlMeta
+            ? `bg-slate-900/95 ${dmlMeta.border}`
+            : 'bg-slate-900/95 border-slate-700',
         selected || isFocused ? 'ring-2 ring-amber-400 border-amber-400' : '',
         isDimmed ? 'opacity-20' : '',
       ].join(' ')}
@@ -57,6 +85,14 @@ export function JoinTableNode({ data, selected }: NodeProps) {
           </span>
         </div>
         <div className="flex items-center gap-1 shrink-0">
+          {dmlMeta && (
+            <span
+              data-testid="join-dml-badge"
+              className={`px-1 py-0.2 rounded border text-[8px] font-bold ${dmlMeta.cls}`}
+            >
+              {dmlMeta.label}
+            </span>
+          )}
           {isFilterOnly && (
             <span
               data-testid="join-filter-badge"

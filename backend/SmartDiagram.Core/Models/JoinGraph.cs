@@ -36,13 +36,19 @@ public sealed record JoinBranchSummary(
     string Label,
     int StartLine,
     int TableCount,
-    int EdgeCount
+    int EdgeCount,
+    string? StatementKind = null,
+    string? TargetTable = null,
+    string? NodeId = null
 );
 
 public sealed record ViewProjectionSummary(
     string ViewName,
     IReadOnlyList<SelectedColumnInfo> Columns,
-    int StartLine
+    int StartLine,
+    string? OperationKind = null,
+    string? BranchId = null,
+    string? TargetTableName = null
 );
 
 public sealed record ExtractedJoinRelation(
@@ -69,7 +75,8 @@ public sealed record JoinTableNode(
     IReadOnlyList<string>? SelectedColumns = null,
     bool IsFilterOnly = false,
     IReadOnlyList<TableSelectedColumn>? SelectedColumnMappings = null,
-    IReadOnlyList<string>? BranchIds = null
+    IReadOnlyList<string>? BranchIds = null,
+    IReadOnlyList<string>? DmlOperations = null
 );
 
 public sealed record JoinGraphEdge(

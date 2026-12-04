@@ -546,8 +546,37 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
                 if (!jg) return null;
                 const filterEdgeCount = jg.edges.filter((e) => e.isFilterSubquery).length;
                 const branches = jg.branches ?? [];
-                const proj = jg.projections?.[0] ?? null;
-                const activeProj = proj && selectedJoinProjection?.viewName === proj.viewName;
+                const hasDmlBranches = branches.some(
+                  (b) => b.statementKind && b.statementKind !== 'view'
+                );
+                const proj = selectedJoinBranchId
+                  ? jg.projections?.find((p) => p.branchId === selectedJoinBranchId) ??
+                    jg.projections?.find((p) => !p.branchId) ??
+                    null
+                  : jg.projections &&
+                      jg.projections.length > 0 &&
+                      (jg.projections.length === 1 ||
+                        !jg.projections[0].operationKind ||
+                        jg.projections[0].operationKind === 'view' ||
+                        jg.projections[0].operationKind === 'select')
+                    ? jg.projections[0]
+                    : null;
+                const activeProj =
+                  proj &&
+                  selectedJoinProjection?.viewName === proj.viewName &&
+                  selectedJoinProjection?.startLine === proj.startLine;
+                const projOp = proj?.operationKind;
+                const projBtnLabel = proj
+                  ? projOp === 'insert'
+                    ? `INSERT: ${proj.targetTableName ?? proj.viewName} (${proj.columns.length} cols)`
+                    : projOp === 'update'
+                      ? `UPDATE SET: ${proj.targetTableName ?? proj.viewName} (${proj.columns.length} cols)`
+                      : projOp === 'delete'
+                        ? `DELETE: ${proj.targetTableName ?? proj.viewName}`
+                        : projOp === 'merge'
+                          ? `MERGE: ${proj.targetTableName ?? proj.viewName}`
+                          : `SELECT: ${proj.viewName} (${proj.columns.length} cols)`
+                  : '';
                 return (
                   <>
                     {branches.length > 1 && (
@@ -555,9 +584,16 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
                         data-testid="join-branch-select"
                         value={selectedJoinBranchId ?? ''}
                         onChange={(e) => setSelectedJoinBranchId(e.target.value || null)}
-                        className="bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-slate-200 max-w-[175px] focus:outline-none focus:border-amber-400"
+                        className={[
+                          'bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-slate-200 focus:outline-none focus:border-amber-400',
+                          hasDmlBranches ? 'max-w-[260px]' : 'max-w-[175px]',
+                        ].join(' ')}
                       >
-                        <option value="">All Branches ({branches.length})</option>
+                        <option value="">
+                          {hasDmlBranches
+                            ? `All Statements (${branches.length})`
+                            : `All Branches (${branches.length})`}
+                        </option>
                         {branches.map((b) => (
                           <option key={b.id} value={b.id}>
                             {b.label} ({b.tableCount} tbl)
@@ -582,12 +618,12 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
                         NOT EXISTS ({filterEdgeCount})
                       </button>
                     )}
-                    {proj && (
+                    {proj && (projOp !== 'delete' || proj.columns.length > 0) && (
                       <button
                         type="button"
                         data-testid="btn-view-projection"
                         onClick={() => selectJoinProjection(activeProj ? null : proj)}
-                        title={`Inspect SELECT output columns for ${proj.viewName}`}
+                        title={`Inspect columns for ${proj.viewName}`}
                         className={[
                           'flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-semibold cursor-pointer transition-colors',
                           activeProj
@@ -596,9 +632,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
                         ].join(' ')}
                       >
                         <Eye className="w-3 h-3" />
-                        <span>
-                          SELECT: {proj.viewName} ({proj.columns.length} cols)
-                        </span>
+                        <span>{projBtnLabel}</span>
                       </button>
                     )}
                   </>

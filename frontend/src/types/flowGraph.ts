@@ -239,12 +239,18 @@ export interface JoinBranchSummary {
   startLine: number;
   tableCount: number;
   edgeCount: number;
+  statementKind?: string | null;
+  targetTable?: string | null;
+  nodeId?: string | null;
 }
 
 export interface ViewProjectionSummary {
   viewName: string;
   columns: SelectedColumnInfo[];
   startLine: number;
+  operationKind?: string | null;
+  branchId?: string | null;
+  targetTableName?: string | null;
 }
 
 export interface JoinTableNode {
@@ -261,6 +267,7 @@ export interface JoinTableNode {
   isFilterOnly?: boolean;
   selectedColumnMappings?: TableSelectedColumn[] | null;
   branchIds?: string[] | null;
+  dmlOperations?: string[] | null;
 }
 
 export interface JoinGraphEdge {

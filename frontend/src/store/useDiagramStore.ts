@@ -129,6 +129,7 @@ interface DiagramState {
   setFocusedEntity: (entity: FocusedEntity | null) => void;
   setSyncCursorToDiagram: (enabled: boolean) => void;
   toggleSqlEditor: () => void;
+  inspectNodeJoins: (nodeId: string) => void;
   requestJumpToLine: (line: number, endLine?: number) => void;
 }
 
@@ -470,6 +471,24 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
 
   setFlowLayoutMode: (mode) => {
     set({ flowLayoutMode: mode });
+  },
+
+  inspectNodeJoins: (nodeId) => {
+    const { document } = get();
+    const branches = document?.joinGraph?.branches ?? [];
+    const matched = branches.find(
+      (b) => b.nodeId === nodeId || b.id === `stmt_${nodeId}`
+    );
+    set((state) => ({
+      viewMode: 'joins',
+      selectedJoinBranchId: matched?.id ?? null,
+      selectedNodeId: null,
+      selectedGroupId: null,
+      selectedJoinTableId: null,
+      selectedJoinEdge: null,
+      selectedJoinProjection: null,
+      fitViewSeq: state.fitViewSeq + 1,
+    }));
   },
 
   toggleGroupCollapse: (groupId) => {

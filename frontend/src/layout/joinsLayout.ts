@@ -20,6 +20,7 @@ export interface JoinTableNodeData extends Record<string, unknown> {
   table: JoinTableNode;
   isFocused: boolean;
   isDimmed: boolean;
+  activeDmlOp?: 'insert' | 'update' | 'delete' | 'merge' | null;
 }
 
 export interface JoinViewOutputNodeData extends Record<string, unknown> {
@@ -110,11 +111,31 @@ export async function layoutJoinGraph(
     return { nodes: [], edges: [] };
   }
 
-  const primaryProjection = joinGraph.projections?.[0] ?? null;
+  let primaryProjection: ViewProjectionSummary | null = null;
+  if (options.selectedBranchId) {
+    primaryProjection =
+      joinGraph.projections?.find((p) => p.branchId === options.selectedBranchId) ??
+      joinGraph.projections?.find((p) => !p.branchId) ??
+      null;
+  } else if (joinGraph.projections && joinGraph.projections.length > 0) {
+    const first = joinGraph.projections[0];
+    if (
+      joinGraph.projections.length === 1 ||
+      !first.operationKind ||
+      first.operationKind === 'view' ||
+      first.operationKind === 'select'
+    ) {
+      primaryProjection = first;
+    }
+  }
 
-  // Map contributing source tables -> View output columns
+  const showOutputCard =
+    primaryProjection !== null &&
+    (primaryProjection.operationKind !== 'delete' || primaryProjection.columns.length > 0);
+
+  // Map contributing source tables -> output / target columns
   const colsBySourceTable = new Map<string, SelectedColumnInfo[]>();
-  if (primaryProjection) {
+  if (showOutputCard && primaryProjection) {
     for (const c of primaryProjection.columns) {
       if (!c.sourceTable) continue;
       const key = c.sourceTable.toLowerCase();
@@ -136,10 +157,12 @@ export async function layoutJoinGraph(
     const selTbl = visibleTables.find((t) => t.id === selectedTableId);
     if (
       selTbl &&
+      showOutputCard &&
       primaryProjection &&
       !selTbl.isFilterOnly &&
       (colsBySourceTable.has(selTbl.tableName.toLowerCase()) ||
-        (selTbl.selectedColumns?.length ?? 0) > 0)
+        (selTbl.selectedColumns?.length ?? 0) > 0 ||
+        primaryProjection.operationKind === 'insert')
     ) {
       connectedIds.add(VIEW_OUTPUT_NODE_ID);
     }
@@ -170,12 +193,21 @@ export async function layoutJoinGraph(
   });
 
   const projectionLinks: Array<{ table: JoinTableNode; cols: SelectedColumnInfo[] }> = [];
-  if (primaryProjection) {
+  if (showOutputCard && primaryProjection) {
     for (const tbl of visibleTables) {
       if (tbl.isFilterOnly) continue;
       const matchedCols = colsBySourceTable.get(tbl.tableName.toLowerCase()) ?? [];
       if (matchedCols.length > 0 || (tbl.selectedColumns?.length ?? 0) > 0) {
         projectionLinks.push({ table: tbl, cols: matchedCols });
+      }
+    }
+
+    // For INSERT INTO target SELECT * / computed expressions without table prefixes, connect all non-filter tables
+    if (projectionLinks.length === 0 && primaryProjection.operationKind === 'insert') {
+      for (const tbl of visibleTables) {
+        if (!tbl.isFilterOnly) {
+          projectionLinks.push({ table: tbl, cols: [] });
+        }
       }
     }
 
@@ -237,7 +269,7 @@ export async function layoutJoinGraph(
     .map((item): Node<JoinNodeData> | null => {
       nodeXMap.set(item.id, item.x ?? 0);
 
-      if (item.id === VIEW_OUTPUT_NODE_ID && primaryProjection) {
+      if (item.id === VIEW_OUTPUT_NODE_ID && showOutputCard && primaryProjection) {
         const dims = nodeDims.get(item.id) ?? { width: 315, height: 220 };
         const isDimmed = hasSelection && !connectedIds.has(VIEW_OUTPUT_NODE_ID);
         return {
@@ -265,6 +297,20 @@ export async function layoutJoinGraph(
       const dims = nodeDims.get(item.id) ?? { width: 265, height: 84 };
       const isFocused = hasSelection && connectedIds.has(tbl.id);
       const isDimmed = hasSelection && !connectedIds.has(tbl.id);
+
+      let activeDmlOp: JoinTableNodeData['activeDmlOp'] = null;
+      const projOp = primaryProjection?.operationKind;
+      if (
+        primaryProjection?.targetTableName &&
+        primaryProjection.targetTableName.toLowerCase() === tbl.tableName.toLowerCase() &&
+        (projOp === 'insert' || projOp === 'update' || projOp === 'delete' || projOp === 'merge')
+      ) {
+        activeDmlOp = projOp;
+      } else if (!options.selectedBranchId && tbl.dmlOperations && tbl.dmlOperations.length > 0) {
+        const order = ['delete', 'update', 'merge', 'insert'] as const;
+        activeDmlOp = order.find((op) => tbl.dmlOperations!.includes(op)) ?? null;
+      }
+
       return {
         id: tbl.id,
         type: 'joinTable',
@@ -280,6 +326,7 @@ export async function layoutJoinGraph(
           table: tbl,
           isFocused,
           isDimmed,
+          activeDmlOp,
         },
       };
     })
@@ -334,7 +381,16 @@ export async function layoutJoinGraph(
       };
     });
 
-  if (primaryProjection) {
+  if (showOutputCard && primaryProjection) {
+    const linkColor =
+      primaryProjection.operationKind === 'insert'
+        ? '#10b981'
+        : primaryProjection.operationKind === 'update'
+          ? '#38bdf8'
+          : primaryProjection.operationKind === 'merge'
+            ? '#14b8a6'
+            : '#22d3ee';
+
     for (const link of projectionLinks) {
       const edgeId = `__proj_${link.table.id}`;
       const isRelated =
@@ -345,7 +401,9 @@ export async function layoutJoinGraph(
           ? link.cols[0].outputName
           : link.cols.length > 1
             ? `${link.cols.length} cols`
-            : `${link.table.selectedColumns?.length ?? 0} cols`;
+            : primaryProjection.operationKind === 'insert'
+              ? 'INSERT'
+              : `${link.table.selectedColumns?.length ?? 0} cols`;
 
       rfEdges.push({
         id: edgeId,
@@ -359,7 +417,7 @@ export async function layoutJoinGraph(
           elkPoints: elkPointsMap.get(edgeId),
         },
         style: {
-          stroke: '#22d3ee',
+          stroke: linkColor,
           strokeWidth: isRelated ? 1.8 : 1.1,
           strokeDasharray: '4 3',
           opacity: isRelated ? 0.9 : 0.14,
@@ -369,7 +427,7 @@ export async function layoutJoinGraph(
         },
         markerEnd: {
           type: MarkerType.ArrowClosed,
-          color: '#22d3ee',
+          color: linkColor,
           width: 13,
           height: 13,
         },

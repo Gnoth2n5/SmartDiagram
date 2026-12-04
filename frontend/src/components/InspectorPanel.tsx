@@ -6,6 +6,7 @@ import {
   Copy,
   Database,
   Eye,
+  Link2,
   MessageSquareText,
   Search,
   Server,
@@ -31,6 +32,7 @@ export function InspectorPanel() {
     selectJoinProjection,
     requestJumpToLine,
     setFocusedEntity,
+    inspectNodeJoins,
   } = useDiagramStore();
   const [copied, setCopied] = useState(false);
   const [projFilter, setProjFilter] = useState('');
@@ -298,7 +300,17 @@ export function InspectorPanel() {
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-cyan-400">
               <Eye className="w-3 h-3" />
-              <span>VIEW SELECT OUTPUT ({selectedJoinProjection.columns.length})</span>
+              <span>
+                {selectedJoinProjection.operationKind === 'insert'
+                  ? `INSERT TARGET COLUMNS (${selectedJoinProjection.columns.length})`
+                  : selectedJoinProjection.operationKind === 'update'
+                    ? `UPDATE SET ASSIGNMENTS (${selectedJoinProjection.columns.length})`
+                    : selectedJoinProjection.operationKind === 'delete'
+                      ? 'DELETE TARGET'
+                      : selectedJoinProjection.operationKind === 'merge'
+                        ? 'MERGE TARGET'
+                        : `VIEW SELECT OUTPUT (${selectedJoinProjection.columns.length})`}
+              </span>
             </div>
             <div className="text-sm font-semibold text-slate-100 truncate">
               {selectedJoinProjection.viewName}
@@ -463,6 +475,14 @@ export function InspectorPanel() {
                 <div className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
                   Joined Table
                 </div>
+                {tbl.dmlOperations?.map((op) => (
+                  <span
+                    key={op}
+                    className="px-1.5 py-0.2 rounded bg-sky-500/20 text-sky-200 border border-sky-400/40 text-[9px] font-bold uppercase"
+                  >
+                    {op} TARGET
+                  </span>
+                ))}
                 {tbl.isFilterOnly && (
                   <span className="px-1.5 py-0.2 rounded bg-purple-500/20 text-purple-200 border border-purple-400/40 text-[9px] font-bold">
                     FILTER SUBQUERY
@@ -658,18 +678,37 @@ export function InspectorPanel() {
       </div>
 
       <div className="p-3.5 space-y-3.5 overflow-y-auto text-xs flex-1">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <span className="font-mono text-slate-400">
             Lines {selectedNode.span.startLine}–{selectedNode.span.endLine}
           </span>
-          <button
-            type="button"
-            onClick={() => requestJumpToLine(selectedNode.span.startLine, selectedNode.span.endLine)}
-            className="flex items-center gap-1 px-2 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 cursor-pointer"
-          >
-            <ArrowUpRight className="w-3.5 h-3.5" />
-            Jump to SQL
-          </button>
+          <div className="flex items-center gap-1.5">
+            {joinGraph &&
+              (joinGraph.branches?.some(
+                (b) => b.nodeId === selectedNode.id || b.id === `stmt_${selectedNode.id}`
+              ) ||
+                (!joinGraph.branches &&
+                  joinGraph.edges.length > 0 &&
+                  (selectedNode.details?.joins?.length ?? 0) > 0)) && (
+                <button
+                  type="button"
+                  data-testid="btn-inspect-node-joins"
+                  onClick={() => inspectNodeJoins(selectedNode.id)}
+                  className="flex items-center gap-1 px-2 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 cursor-pointer"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  View Joins
+                </button>
+              )}
+            <button
+              type="button"
+              onClick={() => requestJumpToLine(selectedNode.span.startLine, selectedNode.span.endLine)}
+              className="flex items-center gap-1 px-2 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 cursor-pointer"
+            >
+              <ArrowUpRight className="w-3.5 h-3.5" />
+              Jump to SQL
+            </button>
+          </div>
         </div>
 
         {selectedNode.leadingComment && (

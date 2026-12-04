@@ -988,4 +988,74 @@ END;`;
     expect(endBox).not.toBeNull();
     expect(startBox!.x).toBeLessThan(endBox!.x);
   });
+
+  test('20 - DML Joins support Statement Selector, Flow-to-Joins deep link, and target context', async ({
+    page,
+  }) => {
+    const dmlJoinsSql = `CREATE PROCEDURE dbo.P_DmlJoinsDemo
+AS
+BEGIN
+    INSERT INTO dbo.target_summary (emp_id, supv_lvl_id, dept_name)
+    SELECT a.emp_id, sub.supv_lvl_id, dept.descr
+    FROM dbo.emp_jobs a
+    LEFT JOIN (
+        SELECT emp_id, supv_lvl_id FROM dbo.emp_supervisors
+    ) sub ON a.emp_id = sub.emp_id
+    LEFT JOIN dbo.org_units dept ON a.dept_id = dept.dept_id;
+
+    UPDATE A
+    SET A.status = B.status,
+        A.dept_name = dept.descr
+    FROM dbo.co_employees A
+    INNER JOIN dbo.co_tempemployees B ON A.emp_id = B.emp_id
+    LEFT JOIN dbo.org_units dept ON A.dept_id = dept.dept_id;
+
+    DELETE A
+    FROM dbo.co_employees A
+    INNER JOIN dbo.staging_resign B ON A.emp_id = B.emp_id;
+END;`;
+
+    await page.goto('/');
+    await setWorkspaceTabs(page, [
+      { fileId: 'tab-dml-joins', fileName: 'P_DmlJoinsDemo.sql', dialect: 'tsql', sql: dmlJoinsSql },
+    ]);
+    await expect(page.getByTestId('flow-node').first()).toBeVisible({ timeout: 10000 });
+    await page.waitForTimeout(350);
+
+    // Click INSERT node in Flow and jump directly to Joins filtered to that statement
+    await page.locator('[data-testid="flow-node"][data-node-kind="insert"]').first().click();
+    const viewJoinsBtn = page.getByTestId('btn-inspect-node-joins');
+    await expect(viewJoinsBtn).toBeVisible();
+    await viewJoinsBtn.click();
+    await page.waitForTimeout(450);
+
+    // Must show Statement Selector selected on INSERT, INSERT TARGET output card, and derived-table join
+    const branchSelect = page.getByTestId('join-branch-select');
+    await expect(branchSelect).toBeVisible();
+    await expect(page.locator('[data-testid="join-view-output"][data-operation-kind="insert"]')).toBeVisible();
+    await expect(page.locator('[data-testid="join-table"][data-table-name="emp_supervisors"]')).toBeVisible();
+
+    // Switch Statement Selector to UPDATE and verify zero phantom "A" table + UPD TARGET badge + UPDATE SET card
+    const updateVal = await branchSelect.locator('option', { hasText: 'UPDATE co_employees' }).getAttribute('value');
+    expect(updateVal).toBeTruthy();
+    await branchSelect.selectOption(updateVal!);
+    await page.waitForTimeout(450);
+
+    await expect(page.locator('[data-testid="join-table"][data-table-name="A"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="join-table"][data-table-name="co_employees"] [data-testid="join-dml-badge"]')).toContainText('UPD TARGET');
+    await expect(page.locator('[data-testid="join-view-output"][data-operation-kind="update"]')).toBeVisible();
+
+    await page.screenshot({
+      path: path.join(SCREENSHOTS_DIR, '20-dml-joins-statement-selector.png'),
+      fullPage: false,
+    });
+
+    // Switch Statement Selector to DELETE and verify DEL TARGET badge on co_employees
+    const deleteVal = await branchSelect.locator('option', { hasText: 'DELETE co_employees' }).getAttribute('value');
+    expect(deleteVal).toBeTruthy();
+    await branchSelect.selectOption(deleteVal!);
+    await page.waitForTimeout(400);
+
+    await expect(page.locator('[data-testid="join-table"][data-table-name="co_employees"] [data-testid="join-dml-badge"]')).toContainText('DEL TARGET');
+  });
 });
