@@ -13,6 +13,8 @@ import {
 } from '../api/parseClient';
 import { loadWorkspaceFromDb, saveWorkspaceToDb } from '../storage/workspaceDb';
 
+export type FlowLayoutMode = 'vertical' | 'compact' | 'horizontal';
+
 export interface NoiseFilters {
   showPrint: boolean;
   showSet: boolean;
@@ -66,6 +68,7 @@ interface DiagramState {
   document: FlowGraphDocument | null;
 
   viewMode: 'execution' | 'lineage' | 'joins';
+  flowLayoutMode: FlowLayoutMode;
   expandedLinkIds: string[];
   breadcrumbStack: BreadcrumbItem[];
 
@@ -103,6 +106,7 @@ interface DiagramState {
   importWorkspaceTabs: (tabs: WorkspaceFileInput[]) => Promise<void>;
 
   setViewMode: (mode: 'execution' | 'lineage' | 'joins') => void;
+  setFlowLayoutMode: (mode: FlowLayoutMode) => void;
   toggleExpandLink: (linkId: string) => void;
   drillDownToLink: (targetFileId: string, targetObjectName: string, sourceNodeId?: string) => void;
   navigateBreadcrumb: (index: number) => void;
@@ -138,6 +142,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
   document: null,
 
   viewMode: 'execution',
+  flowLayoutMode: 'vertical',
   expandedLinkIds: [],
   breadcrumbStack: [],
 
@@ -461,6 +466,10 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
 
   toggleSqlEditor: () => {
     set((state) => ({ showSqlEditor: !state.showSqlEditor }));
+  },
+
+  setFlowLayoutMode: (mode) => {
+    set({ flowLayoutMode: mode });
   },
 
   toggleGroupCollapse: (groupId) => {

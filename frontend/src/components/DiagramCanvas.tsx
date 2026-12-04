@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Eye } from 'lucide-react';
+import { ArrowDown, ArrowRight, Eye, LayoutGrid } from 'lucide-react';
 import {
   Background,
   BackgroundVariant,
@@ -57,6 +57,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     activeTabId,
     workspaceResult,
     viewMode,
+    flowLayoutMode,
     expandedLinkIds,
     breadcrumbStack,
     filters,
@@ -82,6 +83,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     selectJoinEdge,
     selectJoinProjection,
     navigateBreadcrumb,
+    setFlowLayoutMode,
     toggleIndirectLineage,
     toggleFilterJoinSubqueries,
     setSelectedJoinBranchId,
@@ -243,12 +245,19 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
       return { isFocused: hasMatch, isDimmed: !hasMatch };
     };
 
-    void layoutFilteredGraph(filtered, collapsedGroupIds, nodeMatchesFocus, groupMatchesFocus, linksByNodeId)
+    void layoutFilteredGraph(
+      filtered,
+      collapsedGroupIds,
+      nodeMatchesFocus,
+      groupMatchesFocus,
+      linksByNodeId,
+      flowLayoutMode
+    )
       .then(({ nodes, edges }) => {
         if (cancelled) return;
         setRfNodes(nodes as Node<AnyNodeData>[]);
         setRfEdges(edges);
-        const fitKey = `exec:${document?.objects[0]?.id ?? 'doc'}:${document?.metrics.nodeCount ?? 0}:${expandedLinkIds.join(',')}`;
+        const fitKey = `exec:${document?.objects[0]?.id ?? 'doc'}:${document?.metrics.nodeCount ?? 0}:${expandedLinkIds.join(',')}:layout:${flowLayoutMode}`;
         if (lastFittedKeyRef.current !== fitKey) {
           lastFittedKeyRef.current = fitKey;
           setLayoutSeq((s) => s + 1);
@@ -263,6 +272,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     };
   }, [
     viewMode,
+    flowLayoutMode,
     activeLineage,
     selectedLineageTableId,
     showIndirectLineage,
@@ -445,6 +455,61 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
               <span className="flex items-center gap-1">
                 <span className="w-2 h-2 rounded-full bg-violet-400" /> EXEC
               </span>
+              <span className="w-px h-3.5 bg-slate-700" />
+              <div
+                className="flex items-center rounded bg-slate-950 border border-slate-700 p-0.5 gap-0.5 text-[10px]"
+                role="group"
+                aria-label="Execution Flow layout mode"
+              >
+                <button
+                  type="button"
+                  data-testid="flow-layout-vertical"
+                  aria-pressed={flowLayoutMode === 'vertical'}
+                  onClick={() => setFlowLayoutMode('vertical')}
+                  title="Vertical Top-to-Bottom layout"
+                  className={[
+                    'flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer transition-colors',
+                    flowLayoutMode === 'vertical'
+                      ? 'bg-cyan-500/25 text-cyan-200 font-semibold'
+                      : 'text-slate-400 hover:text-slate-200',
+                  ].join(' ')}
+                >
+                  <ArrowDown className="w-3 h-3" />
+                  Vertical
+                </button>
+                <button
+                  type="button"
+                  data-testid="flow-layout-compact"
+                  aria-pressed={flowLayoutMode === 'compact'}
+                  onClick={() => setFlowLayoutMode('compact')}
+                  title="Compact Multi-Column Snake Grid layout"
+                  className={[
+                    'flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer transition-colors',
+                    flowLayoutMode === 'compact'
+                      ? 'bg-cyan-500/25 text-cyan-200 font-semibold'
+                      : 'text-slate-400 hover:text-slate-200',
+                  ].join(' ')}
+                >
+                  <LayoutGrid className="w-3 h-3" />
+                  Compact
+                </button>
+                <button
+                  type="button"
+                  data-testid="flow-layout-horizontal"
+                  aria-pressed={flowLayoutMode === 'horizontal'}
+                  onClick={() => setFlowLayoutMode('horizontal')}
+                  title="Horizontal Left-to-Right layout"
+                  className={[
+                    'flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer transition-colors',
+                    flowLayoutMode === 'horizontal'
+                      ? 'bg-cyan-500/25 text-cyan-200 font-semibold'
+                      : 'text-slate-400 hover:text-slate-200',
+                  ].join(' ')}
+                >
+                  <ArrowRight className="w-3 h-3" />
+                  Horizontal
+                </button>
+              </div>
             </div>
           ) : viewMode === 'lineage' ? (
             <div className="px-2.5 py-1 rounded-md bg-slate-900/90 border border-slate-800 text-[11px] text-slate-300 flex items-center gap-3 shadow">

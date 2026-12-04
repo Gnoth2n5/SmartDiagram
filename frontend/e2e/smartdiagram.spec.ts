@@ -904,4 +904,88 @@ WHERE a.usn = b.usn(+)
     await expect(exportBtn).toHaveAttribute('aria-busy', 'false');
     await expect(page.getByTestId('export-error')).toHaveCount(0);
   });
+
+  test('19 - Execution Flow routes False-to-End bypass outside nodes and switches layout modes', async ({
+    page,
+  }) => {
+    const bypassSql = `CREATE PROCEDURE [dbo].[P_Batch_Bypass]
+AS
+BEGIN
+    IF EXISTS (SELECT 1 FROM dbo.t_stage WHERE status = 0)
+    BEGIN
+        INSERT INTO dbo.t_out1 (id) SELECT id FROM dbo.t_stage;
+        INSERT INTO dbo.t_out2 (id) SELECT id FROM dbo.t_stage;
+        INSERT INTO dbo.t_out3 (id) SELECT id FROM dbo.t_stage;
+        INSERT INTO dbo.t_out4 (id) SELECT id FROM dbo.t_stage;
+        UPDATE dbo.t_out5 SET ok = 1;
+        UPDATE dbo.t_out6 SET ok = 1;
+        UPDATE dbo.t_out7 SET ok = 1;
+        DELETE FROM dbo.t_stage WHERE status = 0;
+    END
+END;`;
+
+    await page.goto('/');
+    await setWorkspaceTabs(page, [
+      { fileId: 'tab-bypass', fileName: 'P_Batch_Bypass.sql', dialect: 'tsql', sql: bypassSql },
+    ]);
+    await expect(page.getByTestId('flow-node').first()).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId('flow-group').first()).toBeVisible();
+    await page.waitForTimeout(450);
+
+    await expect(page.getByTestId('flow-layout-vertical')).toHaveAttribute('aria-pressed', 'true');
+
+    // Measure vertical group size and verify False edge routes right outside the group box
+    const vertMetrics = await page.evaluate(() => {
+      const grpEl = document.querySelector('[data-testid="flow-group"]')?.closest('.react-flow__node') as HTMLElement;
+      const m = grpEl.style.transform.match(/translate\(([-\d.]+)px,\s*([-\d.]+)px\)/);
+      const gx = m ? parseFloat(m[1]) : 0;
+      const gw = parseFloat(grpEl.style.width);
+      const gh = parseFloat(grpEl.style.height);
+      const redEdge = Array.from(document.querySelectorAll<SVGGeometryElement>('.react-flow__edge-path')).find((p) => {
+        const s = (p.getAttribute('style') || '').toLowerCase();
+        return s.includes('244, 63, 94') || s.includes('#f43f5e');
+      });
+      const eb = redEdge?.getBBox();
+      return { gw, gh, groupRight: gx + gw, edgeRight: eb ? eb.x + eb.width : 0 };
+    });
+    expect(vertMetrics.edgeRight).toBeGreaterThan(vertMetrics.groupRight + 20);
+
+    // Switch to Compact Multi-Column Snake Grid layout
+    await page.getByTestId('flow-layout-compact').click();
+    await expect(page.getByTestId('flow-layout-compact')).toHaveAttribute('aria-pressed', 'true');
+    await page.waitForTimeout(450);
+
+    const compactMetrics = await page.evaluate(() => {
+      const grpEl = document.querySelector('[data-testid="flow-group"]')?.closest('.react-flow__node') as HTMLElement;
+      const m = grpEl.style.transform.match(/translate\(([-\d.]+)px,\s*([-\d.]+)px\)/);
+      const gx = m ? parseFloat(m[1]) : 0;
+      const gw = parseFloat(grpEl.style.width);
+      const gh = parseFloat(grpEl.style.height);
+      const redEdge = Array.from(document.querySelectorAll<SVGGeometryElement>('.react-flow__edge-path')).find((p) => {
+        const s = (p.getAttribute('style') || '').toLowerCase();
+        return s.includes('244, 63, 94') || s.includes('#f43f5e');
+      });
+      const eb = redEdge?.getBBox();
+      return { gw, gh, groupRight: gx + gw, edgeRight: eb ? eb.x + eb.width : 0 };
+    });
+    expect(compactMetrics.gw).toBeGreaterThan(vertMetrics.gw + 150);
+    expect(compactMetrics.gh).toBeLessThan(vertMetrics.gh - 150);
+    expect(compactMetrics.edgeRight).toBeGreaterThan(compactMetrics.groupRight + 20);
+
+    await page.screenshot({
+      path: path.join(SCREENSHOTS_DIR, '19-flow-compact-grid-and-bypass.png'),
+      fullPage: false,
+    });
+
+    // Switch to Horizontal Left-to-Right layout
+    await page.getByTestId('flow-layout-horizontal').click();
+    await expect(page.getByTestId('flow-layout-horizontal')).toHaveAttribute('aria-pressed', 'true');
+    await page.waitForTimeout(450);
+
+    const startBox = await page.locator('[data-testid="flow-node"][data-node-kind="start"]').first().boundingBox();
+    const endBox = await page.locator('[data-testid="flow-node"][data-node-kind="end"]').first().boundingBox();
+    expect(startBox).not.toBeNull();
+    expect(endBox).not.toBeNull();
+    expect(startBox!.x).toBeLessThan(endBox!.x);
+  });
 });

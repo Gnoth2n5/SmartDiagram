@@ -8,6 +8,8 @@ export interface ElkPoint {
 export interface ElkRoutedEdgeData extends Record<string, unknown> {
   elkPoints?: ElkPoint[];
   isProjection?: boolean;
+  labelPosition?: ElkPoint;
+  labelBgColor?: string;
 }
 
 function buildOrthogonalPoints(
@@ -164,7 +166,7 @@ export function ElkRoutedEdge({
   if (elkPoints && elkPoints.length >= 2) {
     const orthoPts = buildOrthogonalPoints(sourceX, sourceY, targetX, targetY, elkPoints);
     edgePath = buildRoundedSvgPath(orthoPts, 8);
-    labelPos = pickLabelPosition(orthoPts);
+    labelPos = edgeData?.labelPosition ?? pickLabelPosition(orthoPts);
   } else {
     const [smoothPath, lx, ly] = getSmoothStepPath({
       sourceX,
@@ -176,10 +178,12 @@ export function ElkRoutedEdge({
       borderRadius: 8,
     });
     edgePath = smoothPath;
-    labelPos = { x: lx, y: ly };
+    labelPos = edgeData?.labelPosition ?? { x: lx, y: ly };
   }
 
   const labelOpacity = (labelStyle?.opacity as number | undefined) ?? 1;
+  const labelColor = labelStyle?.fill as string | undefined;
+  const labelBg = edgeData?.labelBgColor;
 
   return (
     <>
@@ -192,6 +196,8 @@ export function ElkRoutedEdge({
               transform: `translate(-50%, -50%) translate(${labelPos.x}px,${labelPos.y}px)`,
               opacity: labelOpacity,
               pointerEvents: 'none',
+              ...(labelColor ? { color: labelColor } : {}),
+              ...(labelBg ? { backgroundColor: labelBg, borderColor: labelColor ?? undefined } : {}),
             }}
             className="nodrag nopan px-1.5 py-0.5 rounded bg-slate-900/95 border border-slate-700/80 text-[10px] font-semibold text-slate-200 whitespace-nowrap shadow-sm"
           >
