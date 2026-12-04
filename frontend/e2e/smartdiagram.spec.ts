@@ -934,43 +934,73 @@ END;`;
 
     await expect(page.getByTestId('flow-layout-vertical')).toHaveAttribute('aria-pressed', 'true');
 
-    // Measure vertical group size and verify False edge routes right outside the group box
-    const vertMetrics = await page.evaluate(() => {
-      const grpEl = document.querySelector('[data-testid="flow-group"]')?.closest('.react-flow__node') as HTMLElement;
-      const m = grpEl.style.transform.match(/translate\(([-\d.]+)px,\s*([-\d.]+)px\)/);
-      const gx = m ? parseFloat(m[1]) : 0;
-      const gw = parseFloat(grpEl.style.width);
-      const gh = parseFloat(grpEl.style.height);
-      const redEdge = Array.from(document.querySelectorAll<SVGGeometryElement>('.react-flow__edge-path')).find((p) => {
-        const s = (p.getAttribute('style') || '').toLowerCase();
-        return s.includes('244, 63, 94') || s.includes('#f43f5e');
+    const measureBypass = () =>
+      page.evaluate(() => {
+        const grpEl = document.querySelector('[data-testid="flow-group"]')?.closest('.react-flow__node') as HTMLElement;
+        const m = grpEl.style.transform.match(/translate\(([-\d.]+)px,\s*([-\d.]+)px\)/);
+        const gx = m ? parseFloat(m[1]) : 0;
+        const gy = m ? parseFloat(m[2]) : 0;
+        const gw = parseFloat(grpEl.style.width);
+        const gh = parseFloat(grpEl.style.height);
+        const redEdge = Array.from(document.querySelectorAll<SVGGeometryElement>('.react-flow__edge-path')).find((p) => {
+          const s = (p.getAttribute('style') || '').toLowerCase();
+          return s.includes('244, 63, 94') || s.includes('#f43f5e');
+        });
+        const eb = redEdge?.getBBox();
+        const dAttr = redEdge?.getAttribute('d') ?? '';
+        const tokens = dAttr.match(/[MLQ]|-?[\d.]+(?:e[+-]?\d+)?/gi) ?? [];
+        let curX = 0;
+        let curY = 0;
+        let hasDiagonal = false;
+        let i = 0;
+        while (i < tokens.length) {
+          const cmd = tokens[i++];
+          if (cmd === 'M') {
+            curX = parseFloat(tokens[i++]);
+            curY = parseFloat(tokens[i++]);
+          } else if (cmd === 'L') {
+            const nx = parseFloat(tokens[i++]);
+            const ny = parseFloat(tokens[i++]);
+            if (Math.abs(nx - curX) >= 1.5 && Math.abs(ny - curY) >= 1.5) {
+              hasDiagonal = true;
+            }
+            curX = nx;
+            curY = ny;
+          } else if (cmd === 'Q') {
+            i += 2;
+            curX = parseFloat(tokens[i++]);
+            curY = parseFloat(tokens[i++]);
+          }
+        }
+        return {
+          gw,
+          gh,
+          groupRight: gx + gw,
+          groupBottom: gy + gh,
+          edgeRight: eb ? eb.x + eb.width : 0,
+          edgeBottom: eb ? eb.y + eb.height : 0,
+          hasDiagonal,
+          edgeCount: redEdge ? 1 : 0,
+        };
       });
-      const eb = redEdge?.getBBox();
-      return { gw, gh, groupRight: gx + gw, edgeRight: eb ? eb.x + eb.width : 0 };
-    });
+
+    // Measure vertical group size and verify False edge routes orthogonally right outside the group box
+    const vertMetrics = await measureBypass();
+    expect(vertMetrics.edgeCount).toBe(1);
     expect(vertMetrics.edgeRight).toBeGreaterThan(vertMetrics.groupRight + 20);
+    expect(vertMetrics.hasDiagonal).toBe(false);
 
     // Switch to Compact Multi-Column Snake Grid layout
     await page.getByTestId('flow-layout-compact').click();
     await expect(page.getByTestId('flow-layout-compact')).toHaveAttribute('aria-pressed', 'true');
     await page.waitForTimeout(450);
 
-    const compactMetrics = await page.evaluate(() => {
-      const grpEl = document.querySelector('[data-testid="flow-group"]')?.closest('.react-flow__node') as HTMLElement;
-      const m = grpEl.style.transform.match(/translate\(([-\d.]+)px,\s*([-\d.]+)px\)/);
-      const gx = m ? parseFloat(m[1]) : 0;
-      const gw = parseFloat(grpEl.style.width);
-      const gh = parseFloat(grpEl.style.height);
-      const redEdge = Array.from(document.querySelectorAll<SVGGeometryElement>('.react-flow__edge-path')).find((p) => {
-        const s = (p.getAttribute('style') || '').toLowerCase();
-        return s.includes('244, 63, 94') || s.includes('#f43f5e');
-      });
-      const eb = redEdge?.getBBox();
-      return { gw, gh, groupRight: gx + gw, edgeRight: eb ? eb.x + eb.width : 0 };
-    });
+    const compactMetrics = await measureBypass();
+    expect(compactMetrics.edgeCount).toBe(1);
     expect(compactMetrics.gw).toBeGreaterThan(vertMetrics.gw + 150);
     expect(compactMetrics.gh).toBeLessThan(vertMetrics.gh - 150);
     expect(compactMetrics.edgeRight).toBeGreaterThan(compactMetrics.groupRight + 20);
+    expect(compactMetrics.hasDiagonal).toBe(false);
 
     await page.screenshot({
       path: path.join(SCREENSHOTS_DIR, '19-flow-compact-grid-and-bypass.png'),
@@ -987,6 +1017,11 @@ END;`;
     expect(startBox).not.toBeNull();
     expect(endBox).not.toBeNull();
     expect(startBox!.x).toBeLessThan(endBox!.x);
+
+    const horizMetrics = await measureBypass();
+    expect(horizMetrics.edgeCount).toBe(1);
+    expect(horizMetrics.edgeBottom).toBeGreaterThan(horizMetrics.groupBottom + 20);
+    expect(horizMetrics.hasDiagonal).toBe(false);
   });
 
   test('20 - DML Joins support Statement Selector, Flow-to-Joins deep link, and target context', async ({
@@ -1044,6 +1079,24 @@ END;`;
     await expect(page.locator('[data-testid="join-table"][data-table-name="A"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="join-table"][data-table-name="co_employees"] [data-testid="join-dml-badge"]')).toContainText('UPD TARGET');
     await expect(page.locator('[data-testid="join-view-output"][data-operation-kind="update"]')).toBeVisible();
+    expect(await page.locator('[data-testid="join-view-output"] [data-handleid^="proj-in-"]').count()).toBeGreaterThanOrEqual(2);
+
+    // Verify rendered edge labels do not overlap one another
+    const hasLabelOverlap = await page.evaluate(() => {
+      const els = Array.from(document.querySelectorAll('.react-flow__edgelabel-renderer > div'));
+      const boxes = els.map((el) => el.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0);
+      for (let i = 0; i < boxes.length; i++) {
+        for (let j = i + 1; j < boxes.length; j++) {
+          const a = boxes[i];
+          const b = boxes[j];
+          if (a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1) {
+            return true;
+          }
+        }
+      }
+      return false;
+    });
+    expect(hasLabelOverlap).toBe(false);
 
     await page.screenshot({
       path: path.join(SCREENSHOTS_DIR, '20-dml-joins-statement-selector.png'),

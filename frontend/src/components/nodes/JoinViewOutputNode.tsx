@@ -1,6 +1,6 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { ArrowRightFromLine, Database, Eye, PencilLine, Sparkles, Trash2 } from 'lucide-react';
-import type { JoinViewOutputNodeData } from '../../layout/joinsLayout';
+import { PROJ_MAX_VISIBLE_COLS, type JoinViewOutputNodeData } from '../../layout/joinsLayout';
 
 function getOpTheme(opKind?: string | null) {
   switch (opKind) {
@@ -74,12 +74,12 @@ function getOpTheme(opKind?: string | null) {
 
 export function JoinViewOutputNode({ data }: NodeProps) {
   const payload = data as JoinViewOutputNodeData;
-  const { projection, highlightedCol, isDimmed, onOpenInspector, onSelectColumn } = payload;
+  const { projection, highlightedCol, isDimmed, inputPorts = [], onOpenInspector, onSelectColumn } = payload;
   const opKind = projection.operationKind ?? 'view';
   const theme = getOpTheme(opKind);
   const Icon = theme.Icon;
 
-  const visibleCols = projection.columns.slice(0, 12);
+  const visibleCols = projection.columns.slice(0, PROJ_MAX_VISIBLE_COLS);
   const extraCount = Math.max(0, projection.columns.length - visibleCols.length);
 
   return (
@@ -88,12 +88,30 @@ export function JoinViewOutputNode({ data }: NodeProps) {
       data-operation-kind={opKind}
       data-dimmed={isDimmed ? 'true' : 'false'}
       className={[
-        'w-full h-full rounded-lg bg-slate-900/95 border shadow-lg flex flex-col overflow-hidden transition-all select-none',
+        'w-full h-full rounded-lg bg-slate-900/95 border shadow-lg flex flex-col overflow-hidden transition-all select-none relative',
         theme.border,
         isDimmed ? 'opacity-25' : '',
       ].join(' ')}
     >
-      <Handle type="target" position={Position.Left} className={`!w-2.5 !h-2.5 !border-slate-900 ${theme.handle}`} />
+      {inputPorts.length > 0 ? (
+        inputPorts.map((port) => (
+          <Handle
+            key={port.id}
+            id={port.id}
+            type="target"
+            position={Position.Left}
+            style={{ top: port.y }}
+            className={`!w-2 !h-2 !border-slate-900 ${theme.handle}`}
+          />
+        ))
+      ) : (
+        <Handle
+          id="proj-in-0"
+          type="target"
+          position={Position.Left}
+          className={`!w-2.5 !h-2.5 !border-slate-900 ${theme.handle}`}
+        />
+      )}
 
       <button
         type="button"
@@ -102,7 +120,7 @@ export function JoinViewOutputNode({ data }: NodeProps) {
           onOpenInspector?.(projection);
         }}
         title="Open full Output / Target Columns Inspector"
-        className={`w-full px-3 py-2 border-b flex items-center justify-between gap-2 text-left cursor-pointer ${theme.headerBg}`}
+        className={`h-[36px] shrink-0 w-full px-3 border-b flex items-center justify-between gap-2 text-left cursor-pointer ${theme.headerBg}`}
       >
         <div className="flex items-center gap-1.5 min-w-0">
           <Icon className={`w-3.5 h-3.5 shrink-0 ${theme.iconCls}`} />
@@ -113,9 +131,9 @@ export function JoinViewOutputNode({ data }: NodeProps) {
         </span>
       </button>
 
-      <div className="flex-1 px-2 py-1.5 space-y-0.5 overflow-hidden">
+      <div className="flex-1 px-2 pt-[6px] pb-[6px] flex flex-col overflow-hidden">
         {visibleCols.length === 0 ? (
-          <div className="px-2 py-2 text-[10px] text-slate-400 italic">
+          <div className="h-[22px] shrink-0 flex items-center px-2 text-[10px] text-slate-400 italic">
             Target modified via joined rows
           </div>
         ) : (
@@ -139,7 +157,7 @@ export function JoinViewOutputNode({ data }: NodeProps) {
                 }}
                 title={`${col.outputName} ← ${col.expression}`}
                 className={[
-                  'w-full px-1.5 py-0.5 rounded flex items-center justify-between gap-2 text-[10px] font-mono text-left cursor-pointer transition-colors',
+                  'h-[22px] shrink-0 w-full px-1.5 rounded flex items-center justify-between gap-2 text-[10px] font-mono text-left cursor-pointer transition-colors',
                   isHighlighted
                     ? theme.activeRow
                     : 'hover:bg-slate-800/80 text-slate-200',
@@ -167,7 +185,7 @@ export function JoinViewOutputNode({ data }: NodeProps) {
             e.stopPropagation();
             onOpenInspector?.(projection);
           }}
-          className={`px-3 py-1 bg-slate-950/80 hover:bg-slate-900 border-t border-slate-800 text-[10px] font-medium text-center cursor-pointer ${theme.hintText}`}
+          className={`h-[26px] shrink-0 px-3 bg-slate-950/80 hover:bg-slate-900 border-t border-slate-800 text-[10px] font-medium flex items-center justify-center cursor-pointer ${theme.hintText}`}
         >
           +{extraCount} more columns — view all in Inspector
         </button>

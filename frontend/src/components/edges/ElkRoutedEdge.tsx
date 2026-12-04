@@ -1,4 +1,4 @@
-import { BaseEdge, EdgeLabelRenderer, getSmoothStepPath, type EdgeProps } from '@xyflow/react';
+import { BaseEdge, EdgeLabelRenderer, Position, getSmoothStepPath, type EdgeProps } from '@xyflow/react';
 
 export interface ElkPoint {
   x: number;
@@ -17,9 +17,24 @@ function buildOrthogonalPoints(
   sourceY: number,
   targetX: number,
   targetY: number,
-  elkPoints?: ElkPoint[]
+  elkPoints?: ElkPoint[],
+  sourcePosition?: Position,
+  targetPosition?: Position
 ): ElkPoint[] {
+  const isVerticalPorts =
+    (sourcePosition === Position.Top || sourcePosition === Position.Bottom) &&
+    (targetPosition === Position.Top || targetPosition === Position.Bottom);
+
   if (!elkPoints || elkPoints.length < 3) {
+    if (isVerticalPorts) {
+      const midY = (sourceY + targetY) / 2;
+      return [
+        { x: sourceX, y: sourceY },
+        { x: sourceX, y: midY },
+        { x: targetX, y: midY },
+        { x: targetX, y: targetY },
+      ];
+    }
     const midX = (sourceX + targetX) / 2;
     return [
       { x: sourceX, y: sourceY },
@@ -32,30 +47,58 @@ function buildOrthogonalPoints(
   const raw: ElkPoint[] = [{ x: sourceX, y: sourceY }];
   const bends = elkPoints.slice(1, -1);
 
-  if (bends.length >= 2) {
-    const first = bends[0];
-    if (Math.abs(first.x - bends[1].x) < 2) {
-      raw.push({ x: first.x, y: sourceY });
-    } else {
-      raw.push({ x: first.x, y: sourceY });
-      raw.push({ ...first });
-    }
+  if (isVerticalPorts) {
+    if (bends.length >= 2) {
+      const first = bends[0];
+      if (Math.abs(first.y - bends[1].y) < 2) {
+        raw.push({ x: sourceX, y: first.y });
+      } else {
+        raw.push({ x: sourceX, y: first.y });
+        raw.push({ ...first });
+      }
 
-    for (let i = 1; i < bends.length - 1; i++) {
-      raw.push({ ...bends[i] });
-    }
+      for (let i = 1; i < bends.length - 1; i++) {
+        raw.push({ ...bends[i] });
+      }
 
-    const last = bends[bends.length - 1];
-    const prev = bends[bends.length - 2];
-    if (Math.abs(last.x - prev.x) < 2) {
-      raw.push({ x: last.x, y: targetY });
-    } else {
-      raw.push({ ...last });
-      raw.push({ x: last.x, y: targetY });
+      const last = bends[bends.length - 1];
+      const prev = bends[bends.length - 2];
+      if (Math.abs(last.y - prev.y) < 2) {
+        raw.push({ x: targetX, y: last.y });
+      } else {
+        raw.push({ ...last });
+        raw.push({ x: targetX, y: last.y });
+      }
+    } else if (bends.length === 1) {
+      raw.push({ x: sourceX, y: bends[0].y });
+      raw.push({ x: targetX, y: bends[0].y });
     }
-  } else if (bends.length === 1) {
-    raw.push({ x: bends[0].x, y: sourceY });
-    raw.push({ x: bends[0].x, y: targetY });
+  } else {
+    if (bends.length >= 2) {
+      const first = bends[0];
+      if (Math.abs(first.x - bends[1].x) < 2) {
+        raw.push({ x: first.x, y: sourceY });
+      } else {
+        raw.push({ x: first.x, y: sourceY });
+        raw.push({ ...first });
+      }
+
+      for (let i = 1; i < bends.length - 1; i++) {
+        raw.push({ ...bends[i] });
+      }
+
+      const last = bends[bends.length - 1];
+      const prev = bends[bends.length - 2];
+      if (Math.abs(last.x - prev.x) < 2) {
+        raw.push({ x: last.x, y: targetY });
+      } else {
+        raw.push({ ...last });
+        raw.push({ x: last.x, y: targetY });
+      }
+    } else if (bends.length === 1) {
+      raw.push({ x: bends[0].x, y: sourceY });
+      raw.push({ x: bends[0].x, y: targetY });
+    }
   }
 
   raw.push({ x: targetX, y: targetY });
@@ -164,7 +207,15 @@ export function ElkRoutedEdge({
   let labelPos: { x: number; y: number };
 
   if (elkPoints && elkPoints.length >= 2) {
-    const orthoPts = buildOrthogonalPoints(sourceX, sourceY, targetX, targetY, elkPoints);
+    const orthoPts = buildOrthogonalPoints(
+      sourceX,
+      sourceY,
+      targetX,
+      targetY,
+      elkPoints,
+      sourcePosition,
+      targetPosition
+    );
     edgePath = buildRoundedSvgPath(orthoPts, 8);
     labelPos = edgeData?.labelPosition ?? pickLabelPosition(orthoPts);
   } else {

@@ -1,6 +1,12 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { Eye, Filter, KeyRound, Sparkles, Table2 } from 'lucide-react';
-import type { JoinTableNodeData } from '../../layout/joinsLayout';
+import {
+  JOIN_MAX_VISIBLE_KEYS,
+  JOIN_MAX_VISIBLE_SEL,
+  computeJoinTableDimensions,
+  joinKeyRowCenterY,
+  type JoinTableNodeData,
+} from '../../layout/joinsLayout';
 
 const DML_BADGE_MAP: Record<string, { label: string; cls: string; border: string }> = {
   delete: {
@@ -27,8 +33,10 @@ const DML_BADGE_MAP: Record<string, { label: string; cls: string; border: string
 
 export function JoinTableNode({ data, selected }: NodeProps) {
   const payload = data as JoinTableNodeData;
-  const { table, isFocused, isDimmed, activeDmlOp } = payload;
-  const visibleKeys = table.joinColumns.slice(0, 5);
+  const { table, isFocused, isDimmed, activeDmlOp, connectedHandles = [] } = payload;
+  const connectedSet = new Set(connectedHandles);
+
+  const visibleKeys = table.joinColumns.slice(0, JOIN_MAX_VISIBLE_KEYS);
   const extraKeys = Math.max(0, table.joinColumns.length - visibleKeys.length);
 
   const mappings =
@@ -39,11 +47,16 @@ export function JoinTableNode({ data, selected }: NodeProps) {
           outputName: null as string | null,
           isComputed: false,
         }));
-  const visibleSelected = mappings.slice(0, 5);
+  const visibleSelected = mappings.slice(0, JOIN_MAX_VISIBLE_SEL);
   const extraSelected = Math.max(0, mappings.length - visibleSelected.length);
   const isFilterOnly = Boolean(table.isFilterOnly);
   const resolvedDmlOp = activeDmlOp ?? table.dmlOperations?.[0] ?? null;
   const dmlMeta = resolvedDmlOp ? DML_BADGE_MAP[resolvedDmlOp.toLowerCase()] : undefined;
+
+  const { selPortY } = computeJoinTableDimensions(table);
+  const keySlotCount = Math.max(1, visibleKeys.length);
+  const visibleHandleCls = '!w-2 !h-2 !bg-amber-400 !border-slate-900';
+  const auxHandleCls = '!w-1.5 !h-1.5 !opacity-0 !pointer-events-none';
 
   return (
     <div
@@ -54,7 +67,7 @@ export function JoinTableNode({ data, selected }: NodeProps) {
       data-dimmed={isDimmed ? 'true' : 'false'}
       data-focused={isFocused ? 'true' : 'false'}
       className={[
-        'w-full h-full rounded-lg shadow-md flex flex-col overflow-hidden transition-all select-none border',
+        'w-full h-full rounded-lg shadow-md flex flex-col overflow-hidden transition-all select-none border relative',
         isFilterOnly
           ? 'bg-slate-900/80 border-purple-500/45'
           : dmlMeta
@@ -64,11 +77,33 @@ export function JoinTableNode({ data, selected }: NodeProps) {
         isDimmed ? 'opacity-20' : '',
       ].join(' ')}
     >
-      <Handle type="target" position={Position.Left} className="!w-2 !h-2 !bg-amber-400 !border-slate-900" />
+      {Array.from({ length: keySlotCount }, (_, idx) => {
+        const top = joinKeyRowCenterY(idx);
+        const lId = `key-l-${idx}`;
+        const rId = `key-r-${idx}`;
+        return (
+          <span key={`ports-${idx}`}>
+            <Handle
+              id={lId}
+              type="target"
+              position={Position.Left}
+              style={{ top }}
+              className={connectedSet.has(lId) ? visibleHandleCls : auxHandleCls}
+            />
+            <Handle
+              id={rId}
+              type="source"
+              position={Position.Right}
+              style={{ top }}
+              className={connectedSet.has(rId) ? visibleHandleCls : auxHandleCls}
+            />
+          </span>
+        );
+      })}
 
       <div
         className={[
-          'px-2.5 py-2 border-b flex items-center justify-between gap-1.5 min-w-0',
+          'h-[34px] shrink-0 px-2.5 border-b flex items-center justify-between gap-1.5 min-w-0',
           isFilterOnly
             ? 'bg-purple-950/35 border-purple-500/30'
             : 'bg-slate-800/80 border-slate-700/80',
@@ -117,25 +152,43 @@ export function JoinTableNode({ data, selected }: NodeProps) {
         </div>
       </div>
 
-      <div className="px-2.5 py-1.5 flex-1 flex flex-col justify-center gap-0.5">
+      <div className="px-2.5 pt-[6px] pb-[6px] flex flex-col">
         {visibleKeys.length === 0 ? (
-          <div className="text-[10px] text-slate-500 italic">No key columns</div>
+          <div className="h-[22px] shrink-0 flex items-center text-[10px] text-slate-500 italic">
+            No key columns
+          </div>
         ) : (
-          visibleKeys.map((col) => (
-            <div key={col} className="flex items-center gap-1.5 text-[11px] font-mono text-slate-300 truncate">
-              <KeyRound className="w-2.5 h-2.5 text-amber-400/80 shrink-0" />
-              <span className="truncate" title={col}>
-                {col}
-              </span>
-            </div>
-          ))
+          visibleKeys.map((col, idx) => {
+            const isActiveKey = connectedSet.has(`key-l-${idx}`) || connectedSet.has(`key-r-${idx}`);
+            return (
+              <div
+                key={col}
+                className={[
+                  'h-[22px] shrink-0 flex items-center gap-1.5 text-[11px] font-mono truncate',
+                  isActiveKey ? 'text-slate-100' : 'text-slate-300',
+                ].join(' ')}
+              >
+                <KeyRound
+                  className={[
+                    'w-2.5 h-2.5 shrink-0',
+                    isActiveKey ? 'text-amber-300' : 'text-amber-400/70',
+                  ].join(' ')}
+                />
+                <span className="truncate" title={col}>
+                  {col}
+                </span>
+              </div>
+            );
+          })
         )}
         {extraKeys > 0 && (
-          <div className="text-[9px] font-mono text-slate-400 pl-4">+{extraKeys} more key(s)</div>
+          <div className="h-[16px] shrink-0 flex items-center text-[9px] font-mono text-slate-400 pl-4">
+            +{extraKeys} more key(s)
+          </div>
         )}
 
         {visibleSelected.length > 0 && (
-          <div className="mt-1 pt-1 border-t border-slate-800/90 space-y-0.5">
+          <div className="mt-[4px] pt-[4px] border-t border-slate-800/90 flex flex-col shrink-0">
             {visibleSelected.map((m, idx) => {
               const renamed =
                 m.outputName &&
@@ -144,7 +197,7 @@ export function JoinTableNode({ data, selected }: NodeProps) {
               return (
                 <div
                   key={`${m.sourceColumn}-${m.outputName ?? ''}-${idx}`}
-                  className="flex items-center gap-1.5 text-[10px] font-mono text-cyan-300/90 truncate"
+                  className="h-[20px] shrink-0 flex items-center gap-1.5 text-[10px] font-mono text-cyan-300/90 truncate"
                   title={renamed ? `Selected ${m.sourceColumn} as ${m.outputName}` : `Selected ${m.sourceColumn}`}
                 >
                   <Eye className="w-2.5 h-2.5 text-cyan-400/80 shrink-0" />
@@ -154,15 +207,23 @@ export function JoinTableNode({ data, selected }: NodeProps) {
               );
             })}
             {extraSelected > 0 && (
-              <div className="text-[9px] font-mono text-cyan-400/70 pl-4">+{extraSelected} more selected</div>
+              <div className="h-[16px] shrink-0 flex items-center text-[9px] font-mono text-cyan-400/70 pl-4">
+                +{extraSelected} more selected
+              </div>
             )}
           </div>
         )}
       </div>
 
-      <Handle type="source" position={Position.Right} className="!w-2 !h-2 !bg-amber-400 !border-slate-900" />
-      <Handle id="bottom-src" type="source" position={Position.Bottom} className="!w-1.5 !h-1.5 !opacity-0 !pointer-events-none" />
-      <Handle id="bottom-tgt" type="target" position={Position.Bottom} className="!w-1.5 !h-1.5 !opacity-0 !pointer-events-none" />
+      <Handle
+        id="sel-r"
+        type="source"
+        position={Position.Right}
+        style={{ top: selPortY }}
+        className={connectedSet.has('sel-r') ? '!w-2 !h-2 !bg-cyan-400 !border-slate-900' : auxHandleCls}
+      />
+      <Handle id="bottom-src" type="source" position={Position.Bottom} className={auxHandleCls} />
+      <Handle id="bottom-tgt" type="target" position={Position.Bottom} className={auxHandleCls} />
     </div>
   );
 }
