@@ -75,7 +75,8 @@ public sealed record JoinTableNode(
     bool IsFilterOnly = false,
     IReadOnlyList<TableSelectedColumn>? SelectedColumnMappings = null,
     IReadOnlyList<string>? BranchIds = null,
-    IReadOnlyList<string>? DmlOperations = null
+    IReadOnlyList<string>? DmlOperations = null,
+    bool IsCte = false
 );
 
 public sealed record JoinGraphEdge(

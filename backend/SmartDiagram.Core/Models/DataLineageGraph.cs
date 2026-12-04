@@ -4,7 +4,8 @@ public enum LineageClusterKind
 {
     Local,
     Server,
-    Database
+    Database,
+    Cte
 }
 
 public sealed record LineageCluster(
@@ -27,7 +28,8 @@ public sealed record LineageTableNode(
     bool IsTempTable,
     bool IsVirtualTriggerTable,
     IReadOnlyList<TableOperation>? SelfOperations = null,
-    bool IsView = false
+    bool IsView = false,
+    bool IsCte = false
 );
 
 public enum LineageEdgeKind

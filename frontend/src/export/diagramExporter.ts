@@ -139,7 +139,9 @@ export function generateMermaid(
               ? 'DELETE TARGET'
               : proj.operationKind === 'merge'
                 ? 'MERGE TARGET'
-                : 'VIEW OUTPUT';
+                : proj.operationKind === 'cte'
+                  ? 'CTE OUTPUT'
+                  : 'VIEW OUTPUT';
       const colPreview = proj.columns
         .slice(0, 8)
         .map((c) => c.outputName)
@@ -365,7 +367,9 @@ export function generateMarkdownReport(
           ? `INSERT Target Columns (\`${proj.viewName}\`)`
           : proj.operationKind === 'update'
             ? `UPDATE SET Columns (\`${proj.viewName}\`)`
-            : `View Output Columns (\`${proj.viewName}\`)`;
+            : proj.operationKind === 'cte'
+              ? `CTE Output Columns (\`${proj.viewName}\`)`
+              : `View Output Columns (\`${proj.viewName}\`)`;
       lines.push(
         '',
         `## ${heading}`,

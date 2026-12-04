@@ -32,6 +32,7 @@ import { LineageClusterNode } from './nodes/LineageClusterNode';
 import { LineageTableNode } from './nodes/LineageTableNode';
 import { JoinTableNode } from './nodes/JoinTableNode';
 import { JoinViewOutputNode } from './nodes/JoinViewOutputNode';
+import { JoinCteGroupNode } from './nodes/JoinCteGroupNode';
 import { ElkRoutedEdge } from './edges/ElkRoutedEdge';
 
 const nodeTypes = {
@@ -43,6 +44,7 @@ const nodeTypes = {
   lineageTable: LineageTableNode,
   joinTable: JoinTableNode,
   joinViewOutput: JoinViewOutputNode,
+  joinCteGroup: JoinCteGroupNode,
 };
 
 const edgeTypes = {
@@ -144,6 +146,9 @@ export function DiagramCanvas() {
             showFilterSubqueries: showFilterJoinSubqueries,
             selectedBranchId: selectedJoinBranchId,
             highlightedProjectionCol,
+            flowNodes: document?.nodes,
+            flowEdges: document?.edges,
+            onFocusBranch: (branchId) => setSelectedJoinBranchId(branchId),
             onOpenProjectionInspector: (proj) => selectJoinProjection(proj),
             onSelectProjectionColumn: (proj, col) => {
               const match = col.sourceTable
@@ -339,7 +344,9 @@ export function DiagramCanvas() {
           } else if (data.itemType === 'lineageCluster') {
             selectLineageTable(null);
           } else if (data.itemType === 'joinTable') {
-            selectJoinTable(node.id);
+            selectJoinTable(data.table.id);
+          } else if (data.itemType === 'joinCteGroup') {
+            selectJoinTable(null);
           } else if (data.itemType === 'joinViewOutput') {
             selectJoinProjection(data.projection);
           } else if (data.itemType === 'group') {
@@ -376,6 +383,7 @@ export function DiagramCanvas() {
             if (d.itemType === 'lineageTable') return '#0ea5e9';
             if (d.itemType === 'joinTable') return d.table.isFilterOnly ? '#c084fc' : '#f59e0b';
             if (d.itemType === 'joinViewOutput') return '#22d3ee';
+            if (d.itemType === 'joinCteGroup') return '#4c1d95';
             if (d.itemType === 'group') return '#1e293b';
             switch (d.flowNode.kind) {
               case 'insert':
@@ -478,21 +486,25 @@ export function DiagramCanvas() {
                 if (!jg) return null;
                 const filterEdgeCount = jg.edges.filter((e) => e.isFilterSubquery).length;
                 const branches = jg.branches ?? [];
+                const hasCteBranches =
+                  branches.length > 0 && branches.every((b) => b.statementKind === 'cte');
                 const hasDmlBranches = branches.some(
-                  (b) => b.statementKind && b.statementKind !== 'view'
+                  (b) => b.statementKind && b.statementKind !== 'view' && b.statementKind !== 'cte'
                 );
                 const proj = selectedJoinBranchId
                   ? jg.projections?.find((p) => p.branchId === selectedJoinBranchId) ??
                     jg.projections?.find((p) => !p.branchId) ??
                     null
-                  : jg.projections &&
-                      jg.projections.length > 0 &&
-                      (jg.projections.length === 1 ||
-                        !jg.projections[0].operationKind ||
-                        jg.projections[0].operationKind === 'view' ||
-                        jg.projections[0].operationKind === 'select')
-                    ? jg.projections[0]
-                    : null;
+                  : hasCteBranches
+                    ? jg.projections?.find((p) => p.branchId === 'final_select') ?? null
+                    : jg.projections &&
+                        jg.projections.length > 0 &&
+                        (jg.projections.length === 1 ||
+                          !jg.projections[0].operationKind ||
+                          jg.projections[0].operationKind === 'view' ||
+                          jg.projections[0].operationKind === 'select')
+                      ? jg.projections[0]
+                      : null;
                 const activeProj =
                   proj &&
                   selectedJoinProjection?.viewName === proj.viewName &&
@@ -503,6 +515,7 @@ export function DiagramCanvas() {
                   update: 'UPDATE SET',
                   delete: 'DELETE',
                   merge: 'MERGE',
+                  cte: 'CTE',
                 } as Record<string, string>)[projOp ?? ''] ?? 'SELECT';
                 const projBtnLabel = proj
                   ? `${projPrefix}: ${proj.operationKind && proj.operationKind !== 'view' && proj.operationKind !== 'select' ? (proj.targetTableName ?? proj.viewName) : proj.viewName}${projOp === 'delete' || projOp === 'merge' ? '' : ` (${proj.columns.length} cols)`}`
@@ -516,13 +529,15 @@ export function DiagramCanvas() {
                         onChange={(e) => setSelectedJoinBranchId(e.target.value || null)}
                         className={[
                           'bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-slate-200 focus:outline-none focus:border-amber-400',
-                          hasDmlBranches ? 'max-w-[260px]' : 'max-w-[175px]',
+                          hasDmlBranches || hasCteBranches ? 'max-w-[260px]' : 'max-w-[175px]',
                         ].join(' ')}
                       >
                         <option value="">
                           {hasDmlBranches
                             ? `All Statements (${branches.length})`
-                            : `All Branches (${branches.length})`}
+                            : hasCteBranches
+                              ? `All CTEs (${branches.length})`
+                              : `All Branches (${branches.length})`}
                         </option>
                         {branches.map((b) => (
                           <option key={b.id} value={b.id}>

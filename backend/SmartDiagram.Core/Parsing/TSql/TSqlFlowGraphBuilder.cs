@@ -64,6 +64,13 @@ internal sealed class TSqlFlowGraphBuilder(string sql, SqlCommentAnalyzer commen
                 FlushAdHoc(pendingAdHoc);
                 BuildView(viewBody);
             }
+            else if (stmt is SelectStatement sel &&
+                     sel.WithCtesAndXmlNamespaces?.CommonTableExpressions is { Count: > 0 } &&
+                     sel.Into is null)
+            {
+                FlushAdHoc(pendingAdHoc);
+                BuildStandaloneCteQuery(sel);
+            }
             else
             {
                 pendingAdHoc.Add(stmt);
@@ -215,9 +222,6 @@ internal sealed class TSqlFlowGraphBuilder(string sql, SqlCommentAnalyzer commen
         var viewTableName = schemaObj?.BaseIdentifier?.Value ?? viewFullName;
         var span = TSqlFragmentHelpers.GetSpan(view, _sql);
 
-        var objId = NextObjectId();
-        _objects.Add(new SqlObjectSummary(objId, "View", viewFullName, null, null, span));
-
         var viewTargetRef = new ModelTableReference(
             Server: schemaObj?.ServerIdentifier?.Value,
             Database: schemaObj?.DatabaseIdentifier?.Value,
@@ -232,12 +236,57 @@ internal sealed class TSqlFlowGraphBuilder(string sql, SqlCommentAnalyzer commen
             IsFilterOnly: false,
             IsView: true);
 
-        var startId = AddTerminalNode(FlowNodeKind.Start, $"VIEW {viewFullName}", "SQL View", null, span);
-        var endId = NextNodeId();
         var viewHeaderCols = view.Columns?.Select(c => c.Value).Where(v => !string.IsNullOrWhiteSpace(v)).ToList();
 
+        BuildQueryPipeline(
+            objectKind: "View",
+            objectName: viewFullName,
+            tableName: viewTableName,
+            viewTargetRef: viewTargetRef,
+            startLabel: $"VIEW {viewFullName}",
+            startSubtitle: "SQL View",
+            endLabel: "End View",
+            selectStmt: view.SelectStatement,
+            viewHeaderCols: viewHeaderCols,
+            span: span);
+    }
+
+    private void BuildStandaloneCteQuery(SelectStatement selectStmt)
+    {
+        var span = TSqlFragmentHelpers.GetSpan(selectStmt, _sql);
+        BuildQueryPipeline(
+            objectKind: "Query",
+            objectName: "CTE Query",
+            tableName: "Output",
+            viewTargetRef: null,
+            startLabel: "Start CTE Query",
+            startSubtitle: null,
+            endLabel: "End Query",
+            selectStmt: selectStmt,
+            viewHeaderCols: null,
+            span: span);
+    }
+
+    private void BuildQueryPipeline(
+        string objectKind,
+        string objectName,
+        string tableName,
+        ModelTableReference? viewTargetRef,
+        string startLabel,
+        string? startSubtitle,
+        string endLabel,
+        SelectStatement? selectStmt,
+        IReadOnlyList<string>? viewHeaderCols,
+        SourceSpan span)
+    {
+        var isView = viewTargetRef is not null;
+        var objId = NextObjectId();
+        _objects.Add(new SqlObjectSummary(objId, objectKind, objectName, null, null, span));
+        var startId = AddTerminalNode(FlowNodeKind.Start, startLabel, startSubtitle, null, span);
+        var endId = NextNodeId();
+
         var cteNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var ctes = view.SelectStatement?.WithCtesAndXmlNamespaces?.CommonTableExpressions;
+        var ctes = selectStmt?.WithCtesAndXmlNamespaces?.CommonTableExpressions;
         if (ctes is not null)
         {
             foreach (var cte in ctes)
@@ -259,15 +308,22 @@ internal sealed class TSqlFlowGraphBuilder(string sql, SqlCommentAnalyzer commen
             {
                 var cteName = cte.ExpressionName?.Value ?? "CTE";
                 var cteSpan = TSqlFragmentHelpers.GetSpan(cte, _sql);
+                var cteBranchId = isView ? null : $"cte_{cteName}";
+                var cteBranchLabel = isView ? null : $"L{cteSpan.StartLine} · CTE {cteName}";
                 var ext = cte.QueryExpression is not null
                     ? _tableExtractor.Extract(cte.QueryExpression, _sql, inTriggerContext: false, externalCteNames: cteNames)
                     : new TSqlTableExtractor.ExtractionResult(null, Array.Empty<ModelTableReference>(), Array.Empty<string>(), null, Array.Empty<ExtractedJoinRelation>());
 
-                var tables = new List<ModelTableReference> { viewTargetRef };
-                tables.AddRange(ext.Tables);
+                var cteTargetRef = isView
+                    ? viewTargetRef!
+                    : new ModelTableReference(null, null, null, cteName, cteName, null, TableOperation.Read, false, true, false);
+
+                var tables = isView
+                    ? new List<ModelTableReference> { viewTargetRef! }.Concat(ext.Tables).ToList()
+                    : ext.Tables.ToList();
 
                 var readTargets = ext.Tables
-                    .Where(t => !t.IsCte && !string.Equals(t.FullName, viewFullName, StringComparison.OrdinalIgnoreCase))
+                    .Where(t => (!isView || !t.IsCte) && !string.Equals(t.FullName, objectName, StringComparison.OrdinalIgnoreCase))
                     .Select(t => t.TableName)
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .Take(3)
@@ -280,11 +336,12 @@ internal sealed class TSqlFlowGraphBuilder(string sql, SqlCommentAnalyzer commen
                     Label: $"CTE {cteName}",
                     Subtitle: readTargets.Count > 0 ? $"← {string.Join(", ", readTargets)}" : "Common Table Expression",
                     ParentGroupId: null,
-                    TargetTable: viewTargetRef,
+                    TargetTable: cteTargetRef,
                     Tables: tables,
                     SqlSnippet: TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(cte, _sql), 220),
                     LeadingComment: _commentAnalyzer.ClaimLeadingComment(cteSpan.StartLine),
-                    Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null, ext.JoinRelations, ext.SelectedColumns),
+                    Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null,
+                        ext.JoinRelations, ext.SelectedColumns, null, cteBranchId, cteBranchLabel),
                     Span: cteSpan));
 
                 WireViewParents(ext.Tables, cteNodeIdByName, allCteNodeIds, unconsumedCteIds, cteNodeId, startId, isSingleBranch: false);
@@ -296,7 +353,7 @@ internal sealed class TSqlFlowGraphBuilder(string sql, SqlCommentAnalyzer commen
         }
 
         var branches = new List<(QuerySpecification Spec, string? SetOpLabel)>();
-        FlattenViewQueryBranches(view.SelectStatement?.QueryExpression, null, branches);
+        FlattenViewQueryBranches(selectStmt?.QueryExpression, null, branches);
 
         if (branches.Count == 0)
         {
@@ -321,24 +378,30 @@ internal sealed class TSqlFlowGraphBuilder(string sql, SqlCommentAnalyzer commen
                 var branchSpan = TSqlFragmentHelpers.GetSpan(spec, _sql);
                 var ext = _tableExtractor.Extract(spec, _sql, inTriggerContext: false, externalCteNames: cteNames);
 
-                var tables = new List<ModelTableReference> { viewTargetRef };
-                tables.AddRange(ext.Tables);
+                var branchIdStr = isView ? null : (isMultiBranch ? $"b_{idx + 1}" : "final_select");
+                var branchLabelText = isView
+                    ? null
+                    : (isMultiBranch ? $"Branch {idx + 1}" : "Final SELECT");
+
+                var tables = isView
+                    ? new List<ModelTableReference> { viewTargetRef! }.Concat(ext.Tables).ToList()
+                    : ext.Tables.ToList();
 
                 var srcPreview = ext.Tables
-                    .Where(t => !string.Equals(t.FullName, viewFullName, StringComparison.OrdinalIgnoreCase))
+                    .Where(t => !string.Equals(t.FullName, objectName, StringComparison.OrdinalIgnoreCase))
                     .Select(t => t.TableName)
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .Take(3)
                     .ToList();
 
-                var branchLabel = isMultiBranch
-                    ? $"Branch {idx + 1} → {viewTableName}"
-                    : $"SELECT → {viewTableName}";
+                var branchLabel = isView
+                    ? (isMultiBranch ? $"Branch {idx + 1} → {tableName}" : $"SELECT → {tableName}")
+                    : (isMultiBranch ? $"Branch {idx + 1} → Output" : "Final SELECT");
 
                 var subtitleParts = new List<string>();
                 if (!string.IsNullOrWhiteSpace(setOpLabel)) subtitleParts.Add(setOpLabel);
                 if (srcPreview.Count > 0) subtitleParts.Add($"← {string.Join(", ", srcPreview)}");
-                var subtitle = subtitleParts.Count > 0 ? string.Join(" · ", subtitleParts) : "View Query";
+                var subtitle = subtitleParts.Count > 0 ? string.Join(" · ", subtitleParts) : (isView ? "View Query" : "Query Output");
 
                 var branchProjections = idx == 0 ? RemapViewColumns(ext.SelectedColumns, viewHeaderCols) : ext.SelectedColumns;
 
@@ -353,7 +416,8 @@ internal sealed class TSqlFlowGraphBuilder(string sql, SqlCommentAnalyzer commen
                     Tables: tables,
                     SqlSnippet: TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(spec, _sql), 220),
                     LeadingComment: _commentAnalyzer.ClaimLeadingComment(branchSpan.StartLine),
-                    Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null, ext.JoinRelations, branchProjections),
+                    Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null,
+                        ext.JoinRelations, branchProjections, null, branchIdStr, branchLabelText),
                     Span: branchSpan));
 
                 WireViewParents(ext.Tables, cteNodeIdByName, allCteNodeIds, unconsumedCteIds, branchNodeId, startId, isSingleBranch: branches.Count == 1);
@@ -362,7 +426,7 @@ internal sealed class TSqlFlowGraphBuilder(string sql, SqlCommentAnalyzer commen
             }
         }
 
-        AddEndNodeWithId(endId, "End View", null, new SourceSpan(span.EndLine, 1, span.EndLine, 1, span.StartOffset + span.Length, 0));
+        AddEndNodeWithId(endId, endLabel, null, new SourceSpan(span.EndLine, 1, span.EndLine, 1, span.StartOffset + span.Length, 0));
     }
 
     private static void FlattenViewQueryBranches(

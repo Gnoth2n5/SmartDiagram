@@ -22,6 +22,7 @@ public static class JoinGraphBuilder
         public string? Schema { get; } = schema;
         public bool IsView { get; set; } = isView;
         public bool IsFilterOnly { get; set; } = isFilterOnly;
+        public bool IsCte { get; set; }
         public HashSet<string> Aliases { get; } = new(StringComparer.OrdinalIgnoreCase);
         public HashSet<string> JoinColumns { get; } = new(StringComparer.OrdinalIgnoreCase);
         public HashSet<string> SelectedColumns { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -74,7 +75,9 @@ public static class JoinGraphBuilder
         var branchMeta = new OrderedDictionary<string, MutableBranchMeta>(StringComparer.Ordinal);
         var viewProjectionsByView = new Dictionary<string, ViewProjectionSummary>(StringComparer.OrdinalIgnoreCase);
         var dmlProjections = new List<ViewProjectionSummary>();
+        var cteProjections = new List<ViewProjectionSummary>();
         var fallbackSelectProjections = new List<ViewProjectionSummary>();
+        FlowNode? finalSelectNode = null;
         var tblSeq = 0;
         var edgeSeq = 0;
 
@@ -85,10 +88,12 @@ public static class JoinGraphBuilder
                     ? $"d:{tbl.Database.Trim()}"
                     : "local";
 
-        MutableJoinTable GetOrAddTable(TableReference tbl, bool relIsFilter)
+        MutableJoinTable GetOrAddTable(TableReference tbl, bool relIsFilter, string? aliasKeySuffix = null)
         {
-            var clusterKey = GetClusterKey(tbl);
-            var key = $"{clusterKey}:{tbl.TableName}";
+            var clusterKey = tbl.IsCte ? "cte" : GetClusterKey(tbl);
+            var key = aliasKeySuffix is not null
+                ? $"{clusterKey}:{tbl.TableName}#{aliasKeySuffix}"
+                : $"{clusterKey}:{tbl.TableName}";
             if (!tables.TryGetValue(key, out var entry))
             {
                 entry = new MutableJoinTable(
@@ -100,6 +105,7 @@ public static class JoinGraphBuilder
                     tbl.Schema,
                     tbl.IsView,
                     relIsFilter);
+                entry.IsCte = tbl.IsCte;
                 tables[key] = entry;
             }
             else if (!relIsFilter)
@@ -108,6 +114,7 @@ public static class JoinGraphBuilder
             }
 
             if (tbl.IsView) entry.IsView = true;
+            if (tbl.IsCte) entry.IsCte = true;
             // Keep filter-subquery aliases off main data tables so 'a'/'b' from NOT EXISTS don't leak
             if ((!relIsFilter || entry.IsFilterOnly) && !string.IsNullOrWhiteSpace(tbl.Alias))
             {
@@ -135,6 +142,7 @@ public static class JoinGraphBuilder
                 continue;
             }
 
+            var isStandaloneCteNode = node.Kind == FlowNodeKind.Select && node.TargetTable is { IsCte: true };
             string? nodeEffectiveBranchId = node.Details?.BranchId;
             if (!string.IsNullOrWhiteSpace(nodeEffectiveBranchId))
             {
@@ -142,7 +150,7 @@ public static class JoinGraphBuilder
                     nodeEffectiveBranchId,
                     node.Details?.BranchLabel,
                     node.Span.StartLine,
-                    "view",
+                    isStandaloneCteNode ? "cte" : "view",
                     node.TargetTable?.TableName,
                     node.Id);
             }
@@ -158,17 +166,23 @@ public static class JoinGraphBuilder
 
             if (node.Details?.JoinRelations is { Count: > 0 } relations)
             {
+                var allowCteEndpoints = isStandaloneCteNode ||
+                                        string.Equals(nodeEffectiveBranchId, "final_select", StringComparison.Ordinal);
                 foreach (var rel in relations)
                 {
-                    if (rel.LeftTable.IsCte || rel.RightTable.IsCte ||
+                    if ((!allowCteEndpoints && (rel.LeftTable.IsCte || rel.RightTable.IsCte)) ||
                         string.IsNullOrWhiteSpace(rel.LeftTable.TableName) ||
                         string.IsNullOrWhiteSpace(rel.RightTable.TableName))
                     {
                         continue;
                     }
 
-                    var src = GetOrAddTable(rel.LeftTable, rel.IsFilterSubquery);
-                    var dst = GetOrAddTable(rel.RightTable, rel.IsFilterSubquery);
+                    var isSelfJoin = string.Equals(rel.LeftTable.FullName, rel.RightTable.FullName, StringComparison.OrdinalIgnoreCase) &&
+                                     !string.IsNullOrWhiteSpace(rel.LeftTable.Alias) &&
+                                     !string.IsNullOrWhiteSpace(rel.RightTable.Alias) &&
+                                     !string.Equals(rel.LeftTable.Alias, rel.RightTable.Alias, StringComparison.OrdinalIgnoreCase);
+                    var src = GetOrAddTable(rel.LeftTable, rel.IsFilterSubquery, isSelfJoin ? rel.LeftTable.Alias : null);
+                    var dst = GetOrAddTable(rel.RightTable, rel.IsFilterSubquery, isSelfJoin ? rel.RightTable.Alias : null);
                     if (string.Equals(src.Id, dst.Id, StringComparison.Ordinal))
                     {
                         continue;
@@ -230,6 +244,27 @@ public static class JoinGraphBuilder
             }
 
             if (node.Kind == FlowNodeKind.Select &&
+                node.TargetTable is null &&
+                string.Equals(node.Details?.BranchId, "final_select", StringComparison.Ordinal) &&
+                node.Details?.SelectedColumns is { Count: > 0 })
+            {
+                finalSelectNode = node;
+            }
+
+            if (isStandaloneCteNode &&
+                node.Details?.JoinRelations is { Count: > 0 } &&
+                node.Details?.SelectedColumns is { Count: > 0 } cteCols)
+            {
+                var cteName = node.TargetTable!.TableName;
+                cteProjections.Add(new ViewProjectionSummary(
+                    cteName,
+                    cteCols,
+                    node.Span.StartLine,
+                    OperationKind: "cte",
+                    BranchId: nodeEffectiveBranchId,
+                    TargetTableName: cteName));
+            }
+            else if (node.Kind == FlowNodeKind.Select &&
                 !node.Label.StartsWith("CTE ", StringComparison.OrdinalIgnoreCase) &&
                 node.Details?.SelectedColumns is { Count: > 0 } selCols)
             {
@@ -281,14 +316,34 @@ public static class JoinGraphBuilder
 
         var tableByName = tables.Values.ToLookup(t => t.TableName, StringComparer.OrdinalIgnoreCase);
 
+        if (viewProjectionsByView.Count == 0 && dmlProjections.Count == 0 && cteProjections.Count > 0 && finalSelectNode is not null)
+        {
+            var singleSrc = finalSelectNode.Tables.FirstOrDefault(t => t.IsCte)?.TableName
+                ?? finalSelectNode.Tables.FirstOrDefault()?.TableName;
+            var finalCols = singleSrc is not null
+                ? finalSelectNode.Details!.SelectedColumns!
+                    .Select(c => c.SourceTable is null ? c with { SourceTable = singleSrc, SourceColumn = c.SourceColumn ?? c.OutputName } : c)
+                    .ToList()
+                : finalSelectNode.Details!.SelectedColumns!;
+            cteProjections.Add(new ViewProjectionSummary(
+                "Final SELECT",
+                finalCols,
+                finalSelectNode.Span.StartLine,
+                OperationKind: "select",
+                BranchId: "final_select",
+                TargetTableName: singleSrc));
+        }
+
         var projections = viewProjectionsByView.Count > 0
             ? viewProjectionsByView.Values.ToList()
             : dmlProjections.Count > 0
                 ? dmlProjections
-                : fallbackSelectProjections;
+                : cteProjections.Count > 0
+                    ? cteProjections
+                    : fallbackSelectProjections;
 
-        // Map explicit projection outputs back to source table cards (for View/Select or single-DML views)
-        IReadOnlyList<ViewProjectionSummary> mappingSources = viewProjectionsByView.Count > 0 || dmlProjections.Count <= 1
+        // Map explicit projection outputs back to source table cards (for View/Select or single-DML/CTE views)
+        IReadOnlyList<ViewProjectionSummary> mappingSources = viewProjectionsByView.Count > 0 || (dmlProjections.Count == 0 && cteProjections.Count <= 1) || dmlProjections.Count == 1
             ? projections
             : Array.Empty<ViewProjectionSummary>();
 
@@ -364,7 +419,8 @@ public static class JoinGraphBuilder
                     t.IsFilterOnly,
                     t.Mappings.Count > 0 ? [.. t.Mappings.Values] : null,
                     t.BranchIds.Count > 0 ? [.. t.BranchIds] : null,
-                    t.DmlOperations.Count > 0 ? [.. t.DmlOperations] : null))
+                    t.DmlOperations.Count > 0 ? [.. t.DmlOperations] : null,
+                    t.IsCte))
                 .ToList(),
             Edges: edges.Values
                 .Select(e => new JoinGraphEdge(

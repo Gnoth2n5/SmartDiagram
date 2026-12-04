@@ -2,6 +2,9 @@ import type { ElkExtendedEdge, ElkNode, ElkPort } from 'elkjs/lib/elk-api.js';
 import { MarkerType, type Edge, type Node } from '@xyflow/react';
 import { elk } from './elkInstance';
 import type {
+  FlowEdge,
+  FlowNode,
+  JoinBranchSummary,
   JoinEdgeKind,
   JoinGraph,
   JoinGraphEdge,
@@ -95,12 +98,25 @@ export interface JoinViewOutputNodeData extends Record<string, unknown> {
   onSelectColumn?: (proj: ViewProjectionSummary, col: SelectedColumnInfo) => void;
 }
 
-export type JoinNodeData = JoinTableNodeData | JoinViewOutputNodeData;
+export interface JoinCteGroupNodeData extends Record<string, unknown> {
+  itemType: 'joinCteGroup';
+  branch: JoinBranchSummary;
+  cteName: string;
+  colCount: number;
+  hasInput: boolean;
+  hasOutput: boolean;
+  onFocusBranch?: (branchId: string) => void;
+}
+
+export type JoinNodeData = JoinTableNodeData | JoinViewOutputNodeData | JoinCteGroupNodeData;
 
 export interface LayoutJoinOptions {
   showFilterSubqueries: boolean;
   selectedBranchId: string | null;
   highlightedProjectionCol: string | null;
+  flowNodes?: FlowNode[];
+  flowEdges?: FlowEdge[];
+  onFocusBranch?: (branchId: string) => void;
   onOpenProjectionInspector?: (proj: ViewProjectionSummary) => void;
   onSelectProjectionColumn?: (proj: ViewProjectionSummary, col: SelectedColumnInfo) => void;
 }
@@ -206,11 +222,506 @@ function pickBestHorizontalCandidate(
   return bestPt;
 }
 
+function computeProjectionHeight(proj: ViewProjectionSummary, portCount = 1): number {
+  const visibleProjCols = proj.columns.slice(0, PROJ_MAX_VISIBLE_COLS);
+  const visibleProjRows = Math.max(1, visibleProjCols.length);
+  const projFooterHeight = proj.columns.length > PROJ_MAX_VISIBLE_COLS ? PROJ_FOOTER_H : 0;
+  const minBodyHeightForPorts =
+    portCount > visibleProjRows
+      ? Math.max(visibleProjRows * PROJ_ROW_H, portCount * 18)
+      : visibleProjRows * PROJ_ROW_H;
+  return 2 + PROJ_HEADER_H + PROJ_BODY_PAD_TOP + minBodyHeightForPorts + PROJ_BODY_PAD_BOTTOM + projFooterHeight;
+}
+
+function allocateClearLabelPosition(
+  pts: ElkPoint[],
+  label: string,
+  nodeBoxes: NodeBox[],
+  placedLabels: Array<{ x1: number; y1: number; x2: number; y2: number }>
+): ElkPoint | undefined {
+  if (!pts || pts.length < 2 || !label) return undefined;
+  const estW = Math.min(200, Math.max(48, label.length * 6.4 + 14));
+  const estH = 22;
+  const base = pickBestHorizontalCandidate(pts, estW, nodeBoxes);
+
+  for (const dy of [0, -24, 24, -48, 48, -72, 72]) {
+    const cy = base.y + dy;
+    const hitNode = nodeBoxes.some((box) => overlapsBox(base.x, cy, estW, estH, box, 8, 4));
+    if (hitNode && dy !== 0) continue;
+
+    const x1 = base.x - estW / 2 - 4;
+    const x2 = base.x + estW / 2 + 4;
+    const y1 = cy - estH / 2 - 2;
+    const y2 = cy + estH / 2 + 2;
+    const hitLabel = placedLabels.some((p) => x1 < p.x2 && x2 > p.x1 && y1 < p.y2 && y2 > p.y1);
+    if (!hitLabel) {
+      placedLabels.push({ x1, y1, x2, y2 });
+      return { x: base.x, y: cy };
+    }
+  }
+
+  placedLabels.push({
+    x1: base.x - estW / 2,
+    y1: base.y - estH / 2,
+    x2: base.x + estW / 2,
+    y2: base.y + estH / 2,
+  });
+  return base;
+}
+
 export async function layoutJoinGraph(
   joinGraph: JoinGraph,
   selectedTableId: string | null,
   selectedEdgeId: string | null,
   options: LayoutJoinOptions
+): Promise<{ nodes: Node<JoinNodeData>[]; edges: Edge[] }> {
+  const branches = joinGraph.branches ?? [];
+  const isMultiCteAllView =
+    !options.selectedBranchId &&
+    branches.length >= 2 &&
+    branches.every((b) => b.statementKind === 'cte');
+
+  if (isMultiCteAllView) {
+    return layoutGroupedCteJoinGraph(joinGraph, branches, selectedTableId, selectedEdgeId, options);
+  }
+
+  return layoutSingleJoinScope(joinGraph, selectedTableId, selectedEdgeId, options, '');
+}
+
+async function layoutGroupedCteJoinGraph(
+  joinGraph: JoinGraph,
+  branches: JoinBranchSummary[],
+  selectedTableId: string | null,
+  selectedEdgeId: string | null,
+  options: LayoutJoinOptions
+): Promise<{ nodes: Node<JoinNodeData>[]; edges: Edge[] }> {
+  const PAD_X = 26;
+  const PAD_TOP = 50;
+  const PAD_BOTTOM = 26;
+
+  // Pass 1: lay out each CTE join graph cleanly in its own local scope
+  const innerLayouts = await Promise.all(
+    branches.map(async (branch) => {
+      const scope = await layoutSingleJoinScope(
+        joinGraph,
+        selectedTableId,
+        selectedEdgeId,
+        { ...options, selectedBranchId: branch.id },
+        `${branch.id}::`
+      );
+
+      let minX = Number.POSITIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      let maxY = Number.NEGATIVE_INFINITY;
+
+      for (const n of scope.nodes) {
+        const w = Number(n.style?.width ?? JOIN_CARD_WIDTH);
+        const h = Number(n.style?.height ?? 100);
+        minX = Math.min(minX, n.position.x);
+        minY = Math.min(minY, n.position.y);
+        maxX = Math.max(maxX, n.position.x + w);
+        maxY = Math.max(maxY, n.position.y + h);
+      }
+
+      for (const e of scope.edges) {
+        const data = e.data as { elkPoints?: ElkPoint[]; labelPosition?: ElkPoint } | undefined;
+        for (const pt of data?.elkPoints ?? []) {
+          minX = Math.min(minX, pt.x - 8);
+          minY = Math.min(minY, pt.y - 8);
+          maxX = Math.max(maxX, pt.x + 8);
+          maxY = Math.max(maxY, pt.y + 8);
+        }
+        if (data?.labelPosition) {
+          minX = Math.min(minX, data.labelPosition.x - 56);
+          minY = Math.min(minY, data.labelPosition.y - 14);
+          maxX = Math.max(maxX, data.labelPosition.x + 56);
+          maxY = Math.max(maxY, data.labelPosition.y + 14);
+        }
+      }
+
+      if (!Number.isFinite(minX)) {
+        minX = 0;
+        minY = 0;
+        maxX = 320;
+        maxY = 120;
+      }
+
+      const width = Math.max(360, maxX - minX + PAD_X * 2);
+      const height = Math.max(160, maxY - minY + PAD_TOP + PAD_BOTTOM);
+      const proj = joinGraph.projections?.find((p) => p.branchId === branch.id) ?? null;
+
+      return {
+        branch,
+        groupId: `group__${branch.id}`,
+        cteName: branch.targetTable ?? branch.label,
+        colCount: proj?.columns.length ?? 0,
+        scope,
+        minX,
+        minY,
+        width,
+        height,
+      };
+    })
+  );
+
+  // Discover inter-CTE flow edges (including hop labels across 0-join intermediate CTEs like main_data / pack_info)
+  const finalSelectProj = joinGraph.projections?.find((p) => p.branchId === 'final_select') ?? null;
+  const infoByNodeId = new Map<string, (typeof innerLayouts)[number]>();
+  const infoByGroupId = new Map<string, (typeof innerLayouts)[number]>();
+  for (const info of innerLayouts) {
+    infoByGroupId.set(info.groupId, info);
+    if (info.branch.nodeId) infoByNodeId.set(info.branch.nodeId, info);
+  }
+
+  interface OuterCteEdge {
+    id: string;
+    source: string;
+    target: string;
+    label: string;
+    isFinal: boolean;
+  }
+
+  const outerEdges: OuterCteEdge[] = [];
+  const seenOuterEdgeKeys = new Set<string>();
+  const flowNodes = options.flowNodes ?? [];
+  const flowEdges = options.flowEdges ?? [];
+
+  const flowNodeById = new Map(flowNodes.map((n) => [n.id, n]));
+  const finalSelectNodeId = finalSelectProj
+    ? flowNodes.find(
+        (n) =>
+          n.kind === 'select' &&
+          (n.label === 'Final SELECT' ||
+            (!n.label.startsWith('CTE ') && n.span.startLine === finalSelectProj.startLine))
+      )?.id ?? null
+    : null;
+
+  if (flowNodes.length > 0 && flowEdges.length > 0) {
+    const outFlowMap = new Map<string, string[]>();
+    for (const fe of flowEdges) {
+      const arr = outFlowMap.get(fe.source) ?? [];
+      arr.push(fe.target);
+      outFlowMap.set(fe.source, arr);
+    }
+
+    for (const srcInfo of innerLayouts) {
+      const startNodeId = srcInfo.branch.nodeId;
+      if (!startNodeId) continue;
+
+      const queue: Array<{ id: string; vias: string[] }> = [];
+      const visited = new Set<string>([startNodeId]);
+      for (const nxt of outFlowMap.get(startNodeId) ?? []) {
+        queue.push({ id: nxt, vias: [] });
+      }
+
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        if (visited.has(cur.id)) continue;
+        visited.add(cur.id);
+
+        const dstInfo = infoByNodeId.get(cur.id);
+        if (dstInfo && dstInfo.groupId !== srcInfo.groupId) {
+          const edgeKey = `${srcInfo.groupId}->${dstInfo.groupId}`;
+          if (!seenOuterEdgeKeys.has(edgeKey)) {
+            seenOuterEdgeKeys.add(edgeKey);
+            const label = cur.vias.length > 0 ? `via ${cur.vias.join(' → ')}` : srcInfo.cteName;
+            outerEdges.push({
+              id: `__cte_outer_${outerEdges.length + 1}`,
+              source: srcInfo.groupId,
+              target: dstInfo.groupId,
+              label,
+              isFinal: false,
+            });
+          }
+          continue;
+        }
+
+        const fNode = flowNodeById.get(cur.id);
+        if (!fNode) continue;
+
+        if (finalSelectProj && (cur.id === finalSelectNodeId || fNode.label === 'Final SELECT')) {
+          const edgeKey = `${srcInfo.groupId}->${VIEW_OUTPUT_NODE_ID}`;
+          if (!seenOuterEdgeKeys.has(edgeKey)) {
+            seenOuterEdgeKeys.add(edgeKey);
+            const label = cur.vias.length > 0 ? `via ${cur.vias.join(' → ')}` : srcInfo.cteName;
+            outerEdges.push({
+              id: `__cte_outer_${outerEdges.length + 1}`,
+              source: srcInfo.groupId,
+              target: VIEW_OUTPUT_NODE_ID,
+              label,
+              isFinal: true,
+            });
+          }
+          continue;
+        }
+
+        if (fNode.kind === 'select') {
+          const viaName = fNode.label.replace(/^CTE\s+/i, '').trim();
+          const nextVias = viaName && viaName !== srcInfo.cteName ? [...cur.vias, viaName] : cur.vias;
+          for (const nxt of outFlowMap.get(cur.id) ?? []) {
+            if (!visited.has(nxt)) queue.push({ id: nxt, vias: nextVias });
+          }
+        }
+      }
+    }
+  }
+
+  // Track which groups have incoming/outgoing inter-CTE connections for handle styling
+  const groupHasInput = new Set<string>();
+  const groupHasOutput = new Set<string>();
+  for (const oe of outerEdges) {
+    groupHasOutput.add(oe.source);
+    if (!oe.isFinal) groupHasInput.add(oe.target);
+  }
+
+  // Pass 2: outer ELK layout of CTE group boxes + Final SELECT output card
+  const outerElkNodes: ElkNode[] = innerLayouts.map((info) => ({
+    id: info.groupId,
+    width: info.width,
+    height: info.height,
+    ports: [
+      {
+        id: `${info.groupId}__cte-in`,
+        x: 0,
+        y: info.height / 2,
+        width: 1,
+        height: 1,
+        layoutOptions: { 'elk.port.side': 'WEST' },
+      },
+      {
+        id: `${info.groupId}__cte-out`,
+        x: info.width,
+        y: info.height / 2,
+        width: 1,
+        height: 1,
+        layoutOptions: { 'elk.port.side': 'EAST' },
+      },
+    ],
+    layoutOptions: { 'elk.portConstraints': 'FIXED_POS' },
+  }));
+
+  const finalFeedEdges = outerEdges.filter((e) => e.isFinal);
+  const finalInputPorts: Array<{ id: string; y: number }> = [];
+  const finalTargetHandleByEdgeId = new Map<string, string>();
+  let finalCardDims: { width: number; height: number } | null = null;
+
+  if (finalSelectProj) {
+    const portCount = Math.max(1, finalFeedEdges.length);
+    const height = computeProjectionHeight(finalSelectProj, portCount);
+    finalCardDims = { width: PROJ_CARD_WIDTH, height };
+
+    const visibleRows = Math.max(1, Math.min(PROJ_MAX_VISIBLE_COLS, finalSelectProj.columns.length));
+    const bodyUsableH = visibleRows * PROJ_ROW_H;
+    const ports: ElkPort[] = [];
+
+    if (finalFeedEdges.length === 0) {
+      finalInputPorts.push({ id: 'proj-in-0', y: projRowCenterY(0) });
+      ports.push({
+        id: `${VIEW_OUTPUT_NODE_ID}__proj-in-0`,
+        x: 0,
+        y: projRowCenterY(0),
+        width: 1,
+        height: 1,
+        layoutOptions: { 'elk.port.side': 'WEST' },
+      });
+    } else {
+      finalFeedEdges.forEach((edge, idx) => {
+        const portId = `proj-in-${idx}`;
+        const y =
+          finalFeedEdges.length === 1
+            ? height / 2
+            : 1 + PROJ_HEADER_H + PROJ_BODY_PAD_TOP + (bodyUsableH / finalFeedEdges.length) * (idx + 0.5);
+        finalInputPorts.push({ id: portId, y });
+        finalTargetHandleByEdgeId.set(edge.id, portId);
+        ports.push({
+          id: `${VIEW_OUTPUT_NODE_ID}__${portId}`,
+          x: 0,
+          y,
+          width: 1,
+          height: 1,
+          layoutOptions: { 'elk.port.side': 'WEST' },
+        });
+      });
+    }
+
+    outerElkNodes.push({
+      id: VIEW_OUTPUT_NODE_ID,
+      width: PROJ_CARD_WIDTH,
+      height,
+      ports,
+      layoutOptions: { 'elk.portConstraints': 'FIXED_POS' },
+    });
+  }
+
+  const outerElkEdges: ElkExtendedEdge[] = outerEdges.map((oe) => ({
+    id: oe.id,
+    sources: [`${oe.source}__cte-out`],
+    targets: [
+      oe.isFinal
+        ? `${VIEW_OUTPUT_NODE_ID}__${finalTargetHandleByEdgeId.get(oe.id) ?? 'proj-in-0'}`
+        : `${oe.target}__cte-in`,
+    ],
+  }));
+
+  const outerRoot: ElkNode = {
+    id: 'joins-cte-outer-root',
+    layoutOptions: {
+      'elk.algorithm': 'layered',
+      'elk.direction': 'RIGHT',
+      'elk.edgeRouting': 'ORTHOGONAL',
+      'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
+      'elk.layered.spacing.nodeNodeBetweenLayers': '165',
+      'elk.layered.spacing.edgeNodeBetweenLayers': '38',
+      'elk.layered.spacing.edgeEdgeBetweenLayers': '24',
+      'elk.spacing.nodeNode': '54',
+      'elk.spacing.edgeNode': '32',
+      'elk.spacing.edgeEdge': '22',
+      'elk.layered.mergeEdges': 'false',
+    },
+    children: outerElkNodes,
+    edges: outerElkEdges,
+  };
+
+  const laidOutOuter = await elk.layout(outerRoot);
+  const outerPosMap = new Map<string, { x: number; y: number }>();
+  const outerBoxes: NodeBox[] = [];
+  for (const child of laidOutOuter.children ?? []) {
+    const x = child.x ?? 0;
+    const y = child.y ?? 0;
+    outerPosMap.set(child.id, { x, y });
+    outerBoxes.push({ x, y, w: child.width ?? 360, h: child.height ?? 160 });
+  }
+
+  const outerPointsMap = new Map<string, ElkPoint[]>();
+  for (const le of laidOutOuter.edges ?? []) {
+    const sec = le.sections?.[0];
+    if (sec) {
+      outerPointsMap.set(le.id, [sec.startPoint, ...(sec.bendPoints ?? []), sec.endPoint]);
+    }
+  }
+
+  const finalNodes: Node<JoinNodeData>[] = [];
+  const finalEdges: Edge[] = [];
+
+  for (const info of innerLayouts) {
+    const pos = outerPosMap.get(info.groupId) ?? { x: 0, y: 0 };
+    const dx = -info.minX + PAD_X;
+    const dy = -info.minY + PAD_TOP;
+
+    // Parent CTE group container MUST precede its child nodes in React Flow
+    finalNodes.push({
+      id: info.groupId,
+      type: 'joinCteGroup',
+      position: { x: pos.x, y: pos.y },
+      zIndex: 0,
+      style: { width: info.width, height: info.height },
+      data: {
+        itemType: 'joinCteGroup',
+        branch: info.branch,
+        cteName: info.cteName,
+        colCount: info.colCount,
+        hasInput: groupHasInput.has(info.groupId),
+        hasOutput: groupHasOutput.has(info.groupId),
+        onFocusBranch: options.onFocusBranch,
+      },
+    });
+
+    for (const cn of info.scope.nodes) {
+      finalNodes.push({
+        ...cn,
+        parentId: info.groupId,
+        extent: 'parent',
+        position: {
+          x: cn.position.x + dx,
+          y: cn.position.y + dy,
+        },
+      });
+    }
+
+    const shiftX = pos.x + dx;
+    const shiftY = pos.y + dy;
+    for (const ce of info.scope.edges) {
+      const cData = (ce.data ?? {}) as { elkPoints?: ElkPoint[]; labelPosition?: ElkPoint };
+      const shiftedPoints = cData.elkPoints?.map((pt) => ({ x: pt.x + shiftX, y: pt.y + shiftY }));
+      const shiftedLabelPos = cData.labelPosition
+        ? { x: cData.labelPosition.x + shiftX, y: cData.labelPosition.y + shiftY }
+        : undefined;
+      finalEdges.push({
+        ...ce,
+        data: {
+          ...ce.data,
+          ...(shiftedPoints ? { elkPoints: shiftedPoints } : {}),
+          ...(shiftedLabelPos ? { labelPosition: shiftedLabelPos } : {}),
+        },
+      });
+    }
+  }
+
+  if (finalSelectProj && finalCardDims) {
+    const fPos = outerPosMap.get(VIEW_OUTPUT_NODE_ID) ?? { x: 0, y: 0 };
+    finalNodes.push({
+      id: VIEW_OUTPUT_NODE_ID,
+      type: 'joinViewOutput',
+      position: { x: fPos.x, y: fPos.y },
+      zIndex: 20,
+      style: { width: finalCardDims.width, height: finalCardDims.height },
+      data: {
+        itemType: 'joinViewOutput',
+        projection: finalSelectProj,
+        highlightedCol: options.highlightedProjectionCol,
+        isDimmed: false,
+        inputPorts: finalInputPorts,
+        onOpenInspector: options.onOpenProjectionInspector,
+        onSelectColumn: options.onSelectProjectionColumn,
+      },
+    });
+  }
+
+  const placedOuterLabels: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+  for (const oe of outerEdges) {
+    const pts = outerPointsMap.get(oe.id) ?? [];
+    const targetHandle = oe.isFinal ? (finalTargetHandleByEdgeId.get(oe.id) ?? 'proj-in-0') : 'cte-in';
+    const stroke = oe.isFinal ? '#22d3ee' : '#a78bfa';
+    finalEdges.push({
+      id: oe.id,
+      source: oe.source,
+      target: oe.target,
+      sourceHandle: 'cte-out',
+      targetHandle,
+      type: 'elkRouted',
+      label: oe.label,
+      data: {
+        elkPoints: pts,
+        labelPosition: allocateClearLabelPosition(pts, oe.label, outerBoxes, placedOuterLabels),
+      },
+      style: {
+        stroke,
+        strokeWidth: 2.2,
+        opacity: 0.92,
+      },
+      labelStyle: {
+        opacity: 0.96,
+      },
+      markerEnd: {
+        type: MarkerType.ArrowClosed,
+        color: stroke,
+        width: 14,
+        height: 14,
+      },
+      zIndex: 5,
+    });
+  }
+
+  return { nodes: finalNodes, edges: finalEdges };
+}
+
+async function layoutSingleJoinScope(
+  joinGraph: JoinGraph,
+  selectedTableId: string | null,
+  selectedEdgeId: string | null,
+  options: LayoutJoinOptions,
+  idPrefix: string
 ): Promise<{ nodes: Node<JoinNodeData>[]; edges: Edge[] }> {
   let visibleEdges = options.showFilterSubqueries
     ? joinGraph.edges
@@ -422,13 +933,11 @@ export async function layoutJoinGraph(
     projectionLinks.sort((a, b) => a.prefRowIdx - b.prefRowIdx);
 
     const visibleProjRows = Math.max(1, visibleProjCols.length);
-    const projFooterHeight = primaryProjection.columns.length > PROJ_MAX_VISIBLE_COLS ? PROJ_FOOTER_H : 0;
+    const projHeight = computeProjectionHeight(primaryProjection, projectionLinks.length);
     const minBodyHeightForPorts =
       projectionLinks.length > visibleProjRows
         ? Math.max(visibleProjRows * PROJ_ROW_H, projectionLinks.length * 18)
         : visibleProjRows * PROJ_ROW_H;
-    const projHeight =
-      2 + PROJ_HEADER_H + PROJ_BODY_PAD_TOP + minBodyHeightForPorts + PROJ_BODY_PAD_BOTTOM + projFooterHeight;
     nodeDims.set(VIEW_OUTPUT_NODE_ID, { width: PROJ_CARD_WIDTH, height: projHeight });
 
     if (projectionLinks.length > visibleProjRows && visibleProjRows <= 2) {
@@ -572,6 +1081,7 @@ export async function layoutJoinGraph(
 
   const nodeXMap = new Map<string, number>();
   const nodeBoxes: NodeBox[] = [];
+  const nodeBoxLookup = new Map<string, NodeBox>();
   const rfNodes: Node<JoinNodeData>[] = (laidOut.children ?? [])
     .map((item): Node<JoinNodeData> | null => {
       const x = item.x ?? 0;
@@ -583,9 +1093,10 @@ export async function layoutJoinGraph(
         const w = item.width ?? dims.width;
         const h = item.height ?? dims.height;
         nodeBoxes.push({ x, y, w, h });
+        nodeBoxLookup.set(item.id, { x, y, w, h });
         const isDimmed = hasSelection && !connectedIds.has(VIEW_OUTPUT_NODE_ID);
         return {
-          id: VIEW_OUTPUT_NODE_ID,
+          id: `${idPrefix}${VIEW_OUTPUT_NODE_ID}`,
           type: 'joinViewOutput',
           position: { x, y },
           zIndex: 20,
@@ -608,6 +1119,7 @@ export async function layoutJoinGraph(
       const w = item.width ?? dims.width;
       const h = item.height ?? dims.height;
       nodeBoxes.push({ x, y, w, h });
+      nodeBoxLookup.set(item.id, { x, y, w, h });
       const isFocused = hasSelection && connectedIds.has(tbl.id);
       const isDimmed = hasSelection && !connectedIds.has(tbl.id);
 
@@ -625,7 +1137,7 @@ export async function layoutJoinGraph(
       }
 
       return {
-        id: tbl.id,
+        id: `${idPrefix}${tbl.id}`,
         type: 'joinTable',
         position: { x, y },
         selected: tbl.id === selectedTableId,
@@ -645,37 +1157,8 @@ export async function layoutJoinGraph(
 
   // Compute clear, non-overlapping label positions across all ELK-routed edges
   const placedLabels: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
-  const allocateClearLabelPos = (edgeId: string, label: string): ElkPoint | undefined => {
-    const pts = elkPointsMap.get(edgeId);
-    if (!pts || pts.length < 2 || !label) return undefined;
-    const estW = Math.min(200, Math.max(48, label.length * 6.4 + 14));
-    const estH = 22;
-    const base = pickBestHorizontalCandidate(pts, estW, nodeBoxes);
-
-    for (const dy of [0, -24, 24, -48, 48, -72, 72]) {
-      const cy = base.y + dy;
-      const hitNode = nodeBoxes.some((box) => overlapsBox(base.x, cy, estW, estH, box, 8, 4));
-      if (hitNode && dy !== 0) continue;
-
-      const x1 = base.x - estW / 2 - 4;
-      const x2 = base.x + estW / 2 + 4;
-      const y1 = cy - estH / 2 - 2;
-      const y2 = cy + estH / 2 + 2;
-      const hitLabel = placedLabels.some((p) => x1 < p.x2 && x2 > p.x1 && y1 < p.y2 && y2 > p.y1);
-      if (!hitLabel) {
-        placedLabels.push({ x1, y1, x2, y2 });
-        return { x: base.x, y: cy };
-      }
-    }
-
-    placedLabels.push({
-      x1: base.x - estW / 2,
-      y1: base.y - estH / 2,
-      x2: base.x + estW / 2,
-      y2: base.y + estH / 2,
-    });
-    return base;
-  };
+  const allocateClearLabelPos = (edgeId: string, label: string): ElkPoint | undefined =>
+    allocateClearLabelPosition(elkPointsMap.get(edgeId) ?? [], label, nodeBoxes, placedLabels);
 
   const rfEdges: Edge[] = visibleEdges
     .filter((e) => validIds.has(e.sourceTableId) && validIds.has(e.targetTableId))
@@ -695,9 +1178,9 @@ export async function layoutJoinGraph(
       const isDirectional = Boolean(e.isFilterSubquery) || e.joinKind !== 'inner';
 
       return {
-        id: e.id,
-        source: e.sourceTableId,
-        target: e.targetTableId,
+        id: `${idPrefix}${e.id}`,
+        source: `${idPrefix}${e.sourceTableId}`,
+        target: `${idPrefix}${e.targetTableId}`,
         sourceHandle: isBackwardReverse ? 'bottom-src' : assigned.sourceHandle,
         targetHandle: isBackwardReverse ? 'bottom-tgt' : assigned.targetHandle,
         type: isBackwardReverse ? 'smoothstep' : 'elkRouted',
@@ -749,7 +1232,9 @@ export async function layoutJoinGraph(
           ? '#38bdf8'
           : primaryProjection.operationKind === 'merge'
             ? '#14b8a6'
-            : '#22d3ee';
+            : primaryProjection.operationKind === 'cte'
+              ? '#a78bfa'
+              : '#22d3ee';
 
     for (const link of projectionLinks) {
       const edgeId = `__proj_${link.table.id}`;
@@ -768,9 +1253,9 @@ export async function layoutJoinGraph(
       const labelPosition = allocateClearLabelPos(edgeId, colLabel);
 
       rfEdges.push({
-        id: edgeId,
-        source: link.table.id,
-        target: VIEW_OUTPUT_NODE_ID,
+        id: `${idPrefix}${edgeId}`,
+        source: `${idPrefix}${link.table.id}`,
+        target: `${idPrefix}${VIEW_OUTPUT_NODE_ID}`,
         sourceHandle: 'sel-r',
         targetHandle: projTargetHandleByTableId.get(link.table.id) ?? 'proj-in-0',
         type: 'elkRouted',

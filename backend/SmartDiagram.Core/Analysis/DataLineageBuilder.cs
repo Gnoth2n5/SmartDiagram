@@ -34,6 +34,7 @@ public static partial class DataLineageBuilder
         public bool IsTempTable { get; } = isTemp;
         public bool IsVirtualTriggerTable { get; } = isVirtual;
         public bool IsView { get; set; }
+        public bool IsCte { get; set; }
         public HashSet<TableOperation> Operations { get; } = [];
         public HashSet<TableOperation> SelfOperations { get; } = [];
         public int ReferenceCount { get; set; }
@@ -109,6 +110,45 @@ public static partial class DataLineageBuilder
             }
 
             return cluster;
+        }
+
+        public MutableCluster GetOrAddCteCluster()
+        {
+            const string key = "Cte:CTE Pipeline";
+            if (!Clusters.TryGetValue(key, out var cluster))
+            {
+                cluster = new MutableCluster($"cl_{++_clusterSeq}", "CTE Pipeline", LineageClusterKind.Cte);
+                Clusters[key] = cluster;
+            }
+            return cluster;
+        }
+
+        public MutableTable GetOrAddCteTable(string cteName)
+        {
+            var cluster = GetOrAddCteCluster();
+            var key = $"{cluster.Id}:{cteName}";
+            if (!Tables.TryGetValue(key, out var entry))
+            {
+                entry = new MutableTable(
+                    $"lt_{++_tableSeq}",
+                    cteName,
+                    cteName,
+                    null,
+                    null,
+                    null,
+                    cluster.Id,
+                    isTemp: false,
+                    isVirtual: false)
+                {
+                    IsCte = true
+                };
+                Tables[key] = entry;
+                cluster.TableCount++;
+            }
+
+            entry.Operations.Add(TableOperation.Read);
+            entry.ReferenceCount++;
+            return entry;
         }
 
         public MutableTable GetOrAddTable(TableReference tbl, bool recordOperation = true)
@@ -254,11 +294,48 @@ public static partial class DataLineageBuilder
         }
 
         var varSources = new Dictionary<string, VariableSourceInfo>(StringComparer.OrdinalIgnoreCase);
+        var hasStandaloneCtes = nodes.Any(n => n.Kind == FlowNodeKind.Select && n.TargetTable is { IsCte: true });
 
         foreach (var node in nodes)
         {
             if (node.Kind == FlowNodeKind.CommentedBlock)
             {
+                continue;
+            }
+
+            var isStandaloneCteNode = node.Kind == FlowNodeKind.Select && node.TargetTable is { IsCte: true };
+            var isFinalCteSelectNode = hasStandaloneCtes &&
+                                       node.Kind == FlowNodeKind.Select &&
+                                       node.TargetTable is null &&
+                                       string.Equals(node.Details?.BranchId, "final_select", StringComparison.Ordinal);
+
+            if (isStandaloneCteNode || isFinalCteSelectNode)
+            {
+                var cteTargetName = isStandaloneCteNode ? node.TargetTable!.TableName : "Final SELECT";
+                var cteTarget = acc.GetOrAddCteTable(cteTargetName);
+                var seenSrcIds = new HashSet<string>(StringComparer.Ordinal);
+
+                foreach (var tbl in node.Tables)
+                {
+                    if (string.IsNullOrWhiteSpace(tbl.TableName)) continue;
+                    MutableTable srcEntry;
+                    if (tbl.IsCte)
+                    {
+                        if (string.Equals(tbl.TableName, cteTargetName, StringComparison.OrdinalIgnoreCase)) continue;
+                        srcEntry = acc.GetOrAddCteTable(tbl.TableName);
+                    }
+                    else
+                    {
+                        srcEntry = acc.GetOrAddTable(tbl);
+                    }
+
+                    if (!string.Equals(srcEntry.Id, cteTarget.Id, StringComparison.Ordinal) && seenSrcIds.Add(srcEntry.Id))
+                    {
+                        var edge = acc.GetOrAddEdge(srcEntry.Id, cteTarget.Id, TableOperation.Read, LineageEdgeKind.Direct);
+                        edge.AddSourceNodeId(node.Id);
+                        edge.LineNumbers.Add(node.Span.StartLine);
+                    }
+                }
                 continue;
             }
 
@@ -525,7 +602,8 @@ public static partial class DataLineageBuilder
                     t.IsTempTable,
                     t.IsVirtualTriggerTable,
                     t.SelfOperations.OrderBy(o => o).ToList(),
-                    t.IsView))
+                    t.IsView,
+                    t.IsCte))
                 .ToList(),
             Edges: acc.Edges.Values
                 .Select(e => new LineageEdge(

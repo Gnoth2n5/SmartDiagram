@@ -1,5 +1,5 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { Eye, Table2 } from 'lucide-react';
+import { Eye, Layers, Table2 } from 'lucide-react';
 import type { TableOperation } from '../../types/flowGraph';
 import type { LineageNodeData } from '../../layout/lineageLayout';
 
@@ -23,7 +23,7 @@ export function LineageTableNode({ data, selected }: NodeProps) {
       data-focused={isFocused ? 'true' : 'false'}
       className={[
         'w-full h-full rounded-lg bg-slate-900/95 border px-3 py-2 shadow-md flex flex-col justify-between transition-all select-none',
-        table.isView ? 'border-cyan-500/50' : 'border-slate-700',
+        table.isView ? 'border-cyan-500/50' : table.isCte ? 'border-violet-500/50' : 'border-slate-700',
         selected || isFocused ? 'ring-2 ring-cyan-400 border-cyan-400' : '',
         isDimmed ? 'opacity-20' : '',
       ].join(' ')}
@@ -34,6 +34,8 @@ export function LineageTableNode({ data, selected }: NodeProps) {
         <div className="flex items-center gap-1.5 min-w-0">
           {table.isView ? (
             <Eye className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+          ) : table.isCte ? (
+            <Layers className="w-3.5 h-3.5 text-violet-300 shrink-0" />
           ) : (
             <Table2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
           )}
@@ -52,6 +54,14 @@ export function LineageTableNode({ data, selected }: NodeProps) {
               className="px-1.5 py-0.2 rounded border bg-cyan-500/20 text-cyan-300 border-cyan-500/40 text-[9px] font-bold shrink-0"
             >
               VIEW
+            </span>
+          )}
+          {!table.isView && table.isCte && (
+            <span
+              data-testid="cte-badge"
+              className="px-1.5 py-0.2 rounded border bg-violet-500/20 text-violet-200 border-violet-500/40 text-[9px] font-bold shrink-0"
+            >
+              CTE
             </span>
           )}
           {table.operations.map((op) => {
