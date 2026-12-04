@@ -50,6 +50,17 @@ internal sealed class TSqlTableExtractor
         NamedTableReference? targetFragmentToSkip = null;
         NamedTableReference? resolvedTargetFragment = null;
 
+        ModelTableReference ResolveDmlTarget(NamedTableReference rawTarget, FromClause? fromClause, TableOperation op)
+        {
+            targetFragmentToSkip = rawTarget;
+            var aliasMap = new Dictionary<string, NamedTableReference>(StringComparer.OrdinalIgnoreCase);
+            CollectDirectFromAliases(fromClause, aliasMap);
+            resolvedTargetFragment = ResolveAliasTarget(rawTarget, aliasMap);
+            var model = CreateReference(resolvedTargetFragment, op, cteNames, inTriggerContext);
+            AddUnique(resultTables, seenKeyIndexes, model);
+            return model;
+        }
+
         switch (fragment)
         {
             case InsertStatement ins when ins.InsertSpecification?.Target is NamedTableReference insTarget:
@@ -60,23 +71,11 @@ internal sealed class TSqlTableExtractor
                 break;
 
             case UpdateStatement upd when upd.UpdateSpecification?.Target is NamedTableReference updTarget:
-                targetFragmentToSkip = updTarget;
-                var updAliasMap = new Dictionary<string, NamedTableReference>(StringComparer.OrdinalIgnoreCase);
-                CollectDirectFromAliases(upd.UpdateSpecification.FromClause, updAliasMap);
-                var resolvedUpdateTarget = ResolveAliasTarget(updTarget, updAliasMap);
-                resolvedTargetFragment = resolvedUpdateTarget;
-                targetTable = CreateReference(resolvedUpdateTarget, TableOperation.Update, cteNames, inTriggerContext);
-                AddUnique(resultTables, seenKeyIndexes, targetTable);
+                targetTable = ResolveDmlTarget(updTarget, upd.UpdateSpecification.FromClause, TableOperation.Update);
                 break;
 
             case DeleteStatement del when del.DeleteSpecification?.Target is NamedTableReference delTarget:
-                targetFragmentToSkip = delTarget;
-                var delAliasMap = new Dictionary<string, NamedTableReference>(StringComparer.OrdinalIgnoreCase);
-                CollectDirectFromAliases(del.DeleteSpecification.FromClause, delAliasMap);
-                var resolvedDeleteTarget = ResolveAliasTarget(delTarget, delAliasMap);
-                resolvedTargetFragment = resolvedDeleteTarget;
-                targetTable = CreateReference(resolvedDeleteTarget, TableOperation.Delete, cteNames, inTriggerContext);
-                AddUnique(resultTables, seenKeyIndexes, targetTable);
+                targetTable = ResolveDmlTarget(delTarget, del.DeleteSpecification.FromClause, TableOperation.Delete);
                 break;
 
             case MergeStatement mrg when mrg.MergeSpecification?.Target is NamedTableReference mrgTarget:
@@ -193,41 +192,7 @@ internal sealed class TSqlTableExtractor
                 ? TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(scalar.Expression, sql), 90)
                 : TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(scalar, sql), 90);
 
-            var colRefs = new List<ColumnReferenceExpression>();
-            scalar.Expression?.Accept(new ColumnRefVisitor(colRefs));
-
-            string? sourceTable = null;
-            string? sourceColumn = null;
-            var distinctSourceCols = new List<string>();
-            var seenSrcCols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var cr in colRefs)
-            {
-                var ids = cr.MultiPartIdentifier?.Identifiers;
-                if (ids is { Count: >= 2 })
-                {
-                    var alias = ids[^2].Value;
-                    var col = ids[^1].Value;
-                    if (seenSrcCols.Add(col)) distinctSourceCols.Add(col);
-                    if (sourceTable is null && scopeMap.TryGetValue(alias, out var tblList) && tblList.Count > 0)
-                    {
-                        sourceTable = tblList[0].TableName;
-                        sourceColumn = col;
-                    }
-                }
-                else if (ids is { Count: 1 })
-                {
-                    var col = ids[0].Value;
-                    if (seenSrcCols.Add(col)) distinctSourceCols.Add(col);
-                    sourceColumn ??= col;
-                }
-            }
-
-            if (sourceTable is null && scopeMap.Count == 1)
-            {
-                var onlyList = scopeMap.Values.First();
-                if (onlyList.Count == 1) sourceTable = onlyList[0].TableName;
-            }
+            var (colRefs, sourceTable, sourceColumn, distinctSourceCols) = ResolveColumnRefs(scalar.Expression, scopeMap);
 
             string outputName;
             if (insertTargetCols is not null && i < insertTargetCols.Count)
@@ -261,6 +226,63 @@ internal sealed class TSqlTableExtractor
         return result;
     }
 
+    private static (List<ColumnReferenceExpression> ColRefs, string? SourceTable, string? SourceColumn, List<string> DistinctCols) ResolveColumnRefs(
+        ScalarExpression? expr,
+        Dictionary<string, List<ModelTableReference>> scopeMap,
+        ModelTableReference? targetFallback = null)
+    {
+        var colRefs = new List<ColumnReferenceExpression>();
+        expr?.Accept(new ColumnRefVisitor(colRefs));
+
+        string? sourceTable = null;
+        string? sourceColumn = null;
+        var distinctCols = new List<string>();
+        var seenCols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var cr in colRefs)
+        {
+            var ids = cr.MultiPartIdentifier?.Identifiers;
+            if (ids is { Count: >= 2 })
+            {
+                var alias = ids[^2].Value;
+                var col = ids[^1].Value;
+                if (seenCols.Add(col)) distinctCols.Add(col);
+                if (scopeMap.TryGetValue(alias, out var tblList) && tblList.Count > 0)
+                {
+                    var candidateTable = tblList[0].TableName;
+                    if (sourceTable is null ||
+                        (targetFallback is not null &&
+                         string.Equals(sourceTable, targetFallback.TableName, StringComparison.OrdinalIgnoreCase) &&
+                         !string.Equals(candidateTable, targetFallback.TableName, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        sourceTable = candidateTable;
+                        sourceColumn = col;
+                    }
+                }
+            }
+            else if (ids is { Count: 1 })
+            {
+                var col = ids[0].Value;
+                if (seenCols.Add(col)) distinctCols.Add(col);
+                sourceColumn ??= col;
+            }
+        }
+
+        if (sourceTable is null)
+        {
+            if (targetFallback is not null && sourceColumn is not null)
+            {
+                sourceTable = targetFallback.TableName;
+            }
+            else if (targetFallback is null && scopeMap.Count == 1 && scopeMap.Values.First() is { Count: 1 } onlyList)
+            {
+                sourceTable = onlyList[0].TableName;
+            }
+        }
+
+        return (colRefs, sourceTable, sourceColumn, distinctCols);
+    }
+
     private static IReadOnlyList<SelectedColumnInfo> ExtractUpdateSetColumns(
         UpdateSpecification updSpec,
         HashSet<string> cteNames,
@@ -288,47 +310,7 @@ internal sealed class TSqlTableExtractor
                 ? TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(assign.NewValue, sql), 90)
                 : string.Empty;
 
-            var colRefs = new List<ColumnReferenceExpression>();
-            assign.NewValue?.Accept(new ColumnRefVisitor(colRefs));
-
-            string? sourceTable = null;
-            string? sourceColumn = null;
-            var distinctSourceCols = new List<string>();
-            var seenSrcCols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var cr in colRefs)
-            {
-                var ids = cr.MultiPartIdentifier?.Identifiers;
-                if (ids is { Count: >= 2 })
-                {
-                    var alias = ids[^2].Value;
-                    var col = ids[^1].Value;
-                    if (seenSrcCols.Add(col)) distinctSourceCols.Add(col);
-                    if (scopeMap.TryGetValue(alias, out var tblList) && tblList.Count > 0)
-                    {
-                        var candidateTable = tblList[0].TableName;
-                        if (sourceTable is null ||
-                            (targetTable is not null &&
-                             string.Equals(sourceTable, targetTable.TableName, StringComparison.OrdinalIgnoreCase) &&
-                             !string.Equals(candidateTable, targetTable.TableName, StringComparison.OrdinalIgnoreCase)))
-                        {
-                            sourceTable = candidateTable;
-                            sourceColumn = col;
-                        }
-                    }
-                }
-                else if (ids is { Count: 1 })
-                {
-                    var col = ids[0].Value;
-                    if (seenSrcCols.Add(col)) distinctSourceCols.Add(col);
-                    sourceColumn ??= col;
-                }
-            }
-
-            if (sourceTable is null && sourceColumn is not null)
-            {
-                sourceTable = targetTable?.TableName;
-            }
+            var (_, sourceTable, sourceColumn, distinctSourceCols) = ResolveColumnRefs(assign.NewValue, scopeMap, targetTable);
 
             var isComputed = assign.NewValue is not ColumnReferenceExpression;
             result.Add(new SelectedColumnInfo(
@@ -389,6 +371,27 @@ internal sealed class TSqlTableExtractor
         return map;
     }
 
+    private static void WalkJoinTree(
+        Microsoft.SqlServer.TransactSql.ScriptDom.TableReference? tr,
+        Func<Microsoft.SqlServer.TransactSql.ScriptDom.TableReference, bool> onNode)
+    {
+        if (tr is null || !onNode(tr)) return;
+        switch (tr)
+        {
+            case QualifiedJoin qj:
+                WalkJoinTree(qj.FirstTableReference, onNode);
+                WalkJoinTree(qj.SecondTableReference, onNode);
+                break;
+            case UnqualifiedJoin uj:
+                WalkJoinTree(uj.FirstTableReference, onNode);
+                WalkJoinTree(uj.SecondTableReference, onNode);
+                break;
+            case JoinParenthesisTableReference jp:
+                WalkJoinTree(jp.Join, onNode);
+                break;
+        }
+    }
+
     private static void CollectScopeTableRefs(
         Microsoft.SqlServer.TransactSql.ScriptDom.TableReference? tr,
         Dictionary<string, List<ModelTableReference>> byAlias,
@@ -411,61 +414,33 @@ internal sealed class TSqlTableExtractor
             }
         }
 
-        switch (tr)
+        WalkJoinTree(tr, node =>
         {
-            case NamedTableReference named:
-                if (skipRef is not null && ReferenceEquals(named, skipRef))
-                {
-                    return;
-                }
+            if (node is NamedTableReference named)
+            {
+                if (skipRef is not null && ReferenceEquals(named, skipRef)) return false;
                 var model = CreateReference(named, TableOperation.Read, cteNames, inTriggerContext);
-                if (model.IsCte || string.IsNullOrWhiteSpace(model.TableName))
-                {
-                    return;
-                }
-                if (byAst is not null)
-                {
-                    byAst[named] = [model];
-                }
-                if (!string.IsNullOrWhiteSpace(model.Alias))
-                {
-                    AddAliasKey(byAlias, model.Alias, model);
-                }
+                if (model.IsCte || string.IsNullOrWhiteSpace(model.TableName)) return false;
+                byAst?[named] = [model];
+                if (!string.IsNullOrWhiteSpace(model.Alias)) AddAliasKey(byAlias, model.Alias, model);
                 AddAliasKey(byAlias, model.TableName, model);
-                break;
-
-            case QueryDerivedTable qdt:
+                return false;
+            }
+            if (node is QueryDerivedTable qdt)
+            {
                 var underlying = CollectDerivedPhysicalTables(qdt.QueryExpression, cteNames, inTriggerContext);
                 if (underlying.Count > 0)
                 {
-                    if (byAst is not null)
-                    {
-                        byAst[qdt] = underlying;
-                    }
+                    byAst?[qdt] = underlying;
                     if (!string.IsNullOrWhiteSpace(qdt.Alias?.Value))
                     {
-                        foreach (var u in underlying)
-                        {
-                            AddAliasKey(byAlias, qdt.Alias.Value, u);
-                        }
+                        foreach (var u in underlying) AddAliasKey(byAlias, qdt.Alias.Value, u);
                     }
                 }
-                break;
-
-            case QualifiedJoin qj:
-                CollectScopeTableRefs(qj.FirstTableReference, byAlias, byAst, cteNames, inTriggerContext, skipRef);
-                CollectScopeTableRefs(qj.SecondTableReference, byAlias, byAst, cteNames, inTriggerContext, skipRef);
-                break;
-
-            case UnqualifiedJoin uj:
-                CollectScopeTableRefs(uj.FirstTableReference, byAlias, byAst, cteNames, inTriggerContext, skipRef);
-                CollectScopeTableRefs(uj.SecondTableReference, byAlias, byAst, cteNames, inTriggerContext, skipRef);
-                break;
-
-            case JoinParenthesisTableReference jp:
-                CollectScopeTableRefs(jp.Join, byAlias, byAst, cteNames, inTriggerContext, skipRef);
-                break;
-        }
+                return false;
+            }
+            return true;
+        });
     }
 
     private static List<ModelTableReference> CollectDerivedPhysicalTables(
@@ -484,39 +459,28 @@ internal sealed class TSqlTableExtractor
             }
         }
 
-        void WalkFromRefs(Microsoft.SqlServer.TransactSql.ScriptDom.TableReference? tr)
-        {
-            switch (tr)
-            {
-                case NamedTableReference named:
-                    AddModel(CreateReference(named, TableOperation.Read, cteNames, inTriggerContext));
-                    break;
-                case QualifiedJoin qj:
-                    WalkFromRefs(qj.FirstTableReference);
-                    WalkFromRefs(qj.SecondTableReference);
-                    break;
-                case UnqualifiedJoin uj:
-                    WalkFromRefs(uj.FirstTableReference);
-                    WalkFromRefs(uj.SecondTableReference);
-                    break;
-                case JoinParenthesisTableReference jp:
-                    WalkFromRefs(jp.Join);
-                    break;
-                case QueryDerivedTable nested:
-                    foreach (var m in CollectDerivedPhysicalTables(nested.QueryExpression, cteNames, inTriggerContext))
-                    {
-                        AddModel(m);
-                    }
-                    break;
-            }
-        }
-
         WalkQuerySpecs(queryExpr, spec =>
         {
             if (spec.FromClause?.TableReferences is null) return;
             foreach (var tr in spec.FromClause.TableReferences)
             {
-                WalkFromRefs(tr);
+                WalkJoinTree(tr, node =>
+                {
+                    if (node is NamedTableReference named)
+                    {
+                        AddModel(CreateReference(named, TableOperation.Read, cteNames, inTriggerContext));
+                        return false;
+                    }
+                    if (node is QueryDerivedTable nested)
+                    {
+                        foreach (var m in CollectDerivedPhysicalTables(nested.QueryExpression, cteNames, inTriggerContext))
+                        {
+                            AddModel(m);
+                        }
+                        return false;
+                    }
+                    return true;
+                });
             }
         });
 
@@ -783,9 +747,9 @@ internal sealed class TSqlTableExtractor
                             rMatchesRight = rList.Any(m => string.Equals(m.FullName, rightModel.FullName, StringComparison.OrdinalIgnoreCase));
                         }
 
-                        if (rMatchesRight && !lMatchesRight)
+                        void AddAnchorPair(List<ModelTableReference> anchors, string leftCol, string rightCol)
                         {
-                            foreach (var anchor in lList)
+                            foreach (var anchor in anchors)
                             {
                                 if (string.Equals(anchor.FullName, rightModel.FullName, StringComparison.OrdinalIgnoreCase)) continue;
                                 if (!byLeftTable.TryGetValue(anchor.FullName, out var grp))
@@ -793,22 +757,12 @@ internal sealed class TSqlTableExtractor
                                     grp = (anchor, []);
                                     byLeftTable[anchor.FullName] = grp;
                                 }
-                                grp.Pairs.Add(new JoinColumnPair(eq.LeftCol, eq.RightCol, eq.Line));
+                                grp.Pairs.Add(new JoinColumnPair(leftCol, rightCol, eq.Line));
                             }
                         }
-                        else if (lMatchesRight && !rMatchesRight)
-                        {
-                            foreach (var anchor in rList)
-                            {
-                                if (string.Equals(anchor.FullName, rightModel.FullName, StringComparison.OrdinalIgnoreCase)) continue;
-                                if (!byLeftTable.TryGetValue(anchor.FullName, out var grp))
-                                {
-                                    grp = (anchor, []);
-                                    byLeftTable[anchor.FullName] = grp;
-                                }
-                                grp.Pairs.Add(new JoinColumnPair(eq.RightCol, eq.LeftCol, eq.Line));
-                            }
-                        }
+
+                        if (rMatchesRight && !lMatchesRight) AddAnchorPair(lList, eq.LeftCol, eq.RightCol);
+                        else if (lMatchesRight && !rMatchesRight) AddAnchorPair(rList, eq.RightCol, eq.LeftCol);
                     }
 
                     if (byLeftTable.Count > 0)
@@ -930,17 +884,9 @@ internal sealed class TSqlTableExtractor
 
         foreach (var tr in fromClause.TableReferences)
         {
-            CollectDirectTableRefAliases(tr, map);
-        }
-    }
-
-    private static void CollectDirectTableRefAliases(
-        Microsoft.SqlServer.TransactSql.ScriptDom.TableReference? tr,
-        Dictionary<string, NamedTableReference> map)
-    {
-        switch (tr)
-        {
-            case NamedTableReference named:
+            WalkJoinTree(tr, node =>
+            {
+                if (node is not NamedTableReference named) return node is not QueryDerivedTable;
                 if (named.Alias?.Value is string alias && !string.IsNullOrWhiteSpace(alias))
                 {
                     map.TryAdd(alias, named);
@@ -952,21 +898,8 @@ internal sealed class TSqlTableExtractor
                 {
                     map.TryAdd(baseName, named);
                 }
-                break;
-
-            case QualifiedJoin qj:
-                CollectDirectTableRefAliases(qj.FirstTableReference, map);
-                CollectDirectTableRefAliases(qj.SecondTableReference, map);
-                break;
-
-            case UnqualifiedJoin uj:
-                CollectDirectTableRefAliases(uj.FirstTableReference, map);
-                CollectDirectTableRefAliases(uj.SecondTableReference, map);
-                break;
-
-            case JoinParenthesisTableReference jp:
-                CollectDirectTableRefAliases(jp.Join, map);
-                break;
+                return false;
+            });
         }
     }
 
@@ -1107,34 +1040,22 @@ internal sealed class TSqlTableExtractor
         HashSet<string> isNullQualifiers,
         HashSet<NamedTableReference> filterOnlyRefs)
     {
-        switch (tr)
+        WalkJoinTree(tr, node =>
         {
-            case QualifiedJoin qj:
-                CollectLeftJoinAntiJoinRefs(qj.FirstTableReference, isNullQualifiers, filterOnlyRefs);
-                if (qj.QualifiedJoinType == QualifiedJoinType.LeftOuter &&
-                    qj.SecondTableReference is NamedTableReference rightRef)
+            if (node is QualifiedJoin
                 {
-                    var key = rightRef.Alias?.Value ?? rightRef.SchemaObject.BaseIdentifier?.Value;
-                    if (!string.IsNullOrWhiteSpace(key) && isNullQualifiers.Contains(key))
-                    {
-                        filterOnlyRefs.Add(rightRef);
-                    }
-                }
-                else
+                    QualifiedJoinType: QualifiedJoinType.LeftOuter,
+                    SecondTableReference: NamedTableReference rightRef
+                })
+            {
+                var key = rightRef.Alias?.Value ?? rightRef.SchemaObject.BaseIdentifier?.Value;
+                if (!string.IsNullOrWhiteSpace(key) && isNullQualifiers.Contains(key))
                 {
-                    CollectLeftJoinAntiJoinRefs(qj.SecondTableReference, isNullQualifiers, filterOnlyRefs);
+                    filterOnlyRefs.Add(rightRef);
                 }
-                break;
-
-            case UnqualifiedJoin uj:
-                CollectLeftJoinAntiJoinRefs(uj.FirstTableReference, isNullQualifiers, filterOnlyRefs);
-                CollectLeftJoinAntiJoinRefs(uj.SecondTableReference, isNullQualifiers, filterOnlyRefs);
-                break;
-
-            case JoinParenthesisTableReference jp:
-                CollectLeftJoinAntiJoinRefs(jp.Join, isNullQualifiers, filterOnlyRefs);
-                break;
-        }
+            }
+            return true;
+        });
     }
 
     private sealed class WhereFilterCollector(

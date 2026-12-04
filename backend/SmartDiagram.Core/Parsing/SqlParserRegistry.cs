@@ -1,11 +1,27 @@
+using System.Buffers;
 using System.Text.RegularExpressions;
 
 namespace SmartDiagram.Core.Parsing;
 
 public sealed record SqlDialectDescriptor(string Id, string Name, bool Available);
 
-public sealed class SqlParserRegistry
+public sealed partial class SqlParserRegistry
 {
+    private static readonly SearchValues<string> PgSqlHints = SearchValues.Create(
+        ["$$", "LANGUAGE PLPGSQL", "RAISE NOTICE", "PERFORM ", "ON CONFLICT"],
+        StringComparison.OrdinalIgnoreCase);
+
+    private static readonly SearchValues<string> MySqlHints = SearchValues.Create(
+        ["DELIMITER ", "DECLARE EXIT HANDLER", "DECLARE CONTINUE HANDLER", "ON DUPLICATE KEY", "END WHILE", "END REPEAT"],
+        StringComparison.OrdinalIgnoreCase);
+
+    private static readonly SearchValues<string> OracleHints = SearchValues.Create(
+        ["PACKAGE BODY", "DBMS_OUTPUT", "EXECUTE IMMEDIATE", ":NEW.", ":OLD.", "RAISE_APPLICATION_ERROR", "(+)"],
+        StringComparison.OrdinalIgnoreCase);
+
+    [GeneratedRegex(@"\b(?:DECODE|NVL)\s*\(|\b(?:SYSDATE|VARCHAR2)\b|\bFROM\s+DUAL\b", RegexOptions.IgnoreCase)]
+    private static partial Regex OracleKeywordRegex();
+
     private readonly Dictionary<string, ISqlParser> _parsers;
 
     public SqlParserRegistry(IEnumerable<ISqlParser> parsers)
@@ -33,41 +49,10 @@ public sealed class SqlParserRegistry
             return "tsql";
         }
 
-        var upper = sql.ToUpperInvariant();
-
-        if (upper.Contains("$$", StringComparison.Ordinal) ||
-            upper.Contains("LANGUAGE PLPGSQL", StringComparison.Ordinal) ||
-            upper.Contains("RAISE NOTICE", StringComparison.Ordinal) ||
-            upper.Contains("PERFORM ", StringComparison.Ordinal) ||
-            upper.Contains("ON CONFLICT", StringComparison.Ordinal))
-        {
-            return "pgsql";
-        }
-
-        if (upper.Contains("DELIMITER ", StringComparison.Ordinal) ||
-            upper.Contains("DECLARE EXIT HANDLER", StringComparison.Ordinal) ||
-            upper.Contains("DECLARE CONTINUE HANDLER", StringComparison.Ordinal) ||
-            upper.Contains("ON DUPLICATE KEY", StringComparison.Ordinal) ||
-            upper.Contains("END WHILE", StringComparison.Ordinal) ||
-            upper.Contains("END REPEAT", StringComparison.Ordinal))
-        {
-            return "mysql";
-        }
-
-        if (upper.Contains("PACKAGE BODY", StringComparison.Ordinal) ||
-            upper.Contains("DBMS_OUTPUT", StringComparison.Ordinal) ||
-            upper.Contains("EXECUTE IMMEDIATE", StringComparison.Ordinal) ||
-            upper.Contains(":NEW.", StringComparison.Ordinal) ||
-            upper.Contains(":OLD.", StringComparison.Ordinal) ||
-            upper.Contains("RAISE_APPLICATION_ERROR", StringComparison.Ordinal) ||
-            upper.Contains("(+)", StringComparison.Ordinal) ||
-            Regex.IsMatch(sql, @"\b(DECODE|NVL)\s*\(", RegexOptions.IgnoreCase) ||
-            Regex.IsMatch(sql, @"\b(SYSDATE|VARCHAR2)\b", RegexOptions.IgnoreCase) ||
-            Regex.IsMatch(sql, @"\bFROM\s+DUAL\b", RegexOptions.IgnoreCase))
-        {
-            return "oracle";
-        }
-
+        var span = sql.AsSpan();
+        if (span.ContainsAny(PgSqlHints)) return "pgsql";
+        if (span.ContainsAny(MySqlHints)) return "mysql";
+        if (span.ContainsAny(OracleHints) || OracleKeywordRegex().IsMatch(sql)) return "oracle";
         return "tsql";
     }
 }

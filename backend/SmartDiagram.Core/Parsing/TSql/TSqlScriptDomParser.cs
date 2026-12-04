@@ -9,6 +9,19 @@ public sealed class TSqlScriptDomParser : ISqlParser
     public string Dialect => "tsql";
     public string DisplayName => "T-SQL (SQL Server)";
 
+    private FlowGraphDocument CreateEmptyDocument(long elapsedMs, IReadOnlyList<DiagnosticItem> diagnostics) =>
+        new(
+            Dialect,
+            Array.Empty<SqlObjectSummary>(),
+            Array.Empty<FlowNode>(),
+            Array.Empty<FlowEdge>(),
+            Array.Empty<FlowGroup>(),
+            Array.Empty<TableSummary>(),
+            Array.Empty<CommentedBlockInfo>(),
+            diagnostics,
+            new ParseMetrics(elapsedMs, 0, 0)
+        );
+
     public FlowGraphDocument Parse(string sql)
     {
         var sw = Stopwatch.StartNew();
@@ -16,17 +29,7 @@ public sealed class TSqlScriptDomParser : ISqlParser
         if (string.IsNullOrWhiteSpace(sql))
         {
             sw.Stop();
-            return new FlowGraphDocument(
-                Dialect,
-                Array.Empty<SqlObjectSummary>(),
-                Array.Empty<FlowNode>(),
-                Array.Empty<FlowEdge>(),
-                Array.Empty<FlowGroup>(),
-                Array.Empty<TableSummary>(),
-                Array.Empty<CommentedBlockInfo>(),
-                Array.Empty<DiagnosticItem>(),
-                new ParseMetrics(sw.ElapsedMilliseconds, 0, 0)
-            );
+            return CreateEmptyDocument(sw.ElapsedMilliseconds, Array.Empty<DiagnosticItem>());
         }
 
         var parser = new TSql170Parser(initialQuotedIdentifiers: true);
@@ -51,16 +54,6 @@ public sealed class TSqlScriptDomParser : ISqlParser
         }
 
         sw.Stop();
-        return new FlowGraphDocument(
-            Dialect,
-            Array.Empty<SqlObjectSummary>(),
-            Array.Empty<FlowNode>(),
-            Array.Empty<FlowEdge>(),
-            Array.Empty<FlowGroup>(),
-            Array.Empty<TableSummary>(),
-            Array.Empty<CommentedBlockInfo>(),
-            diagnostics,
-            new ParseMetrics(sw.ElapsedMilliseconds, 0, 0)
-        );
+        return CreateEmptyDocument(sw.ElapsedMilliseconds, diagnostics);
     }
 }

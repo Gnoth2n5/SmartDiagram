@@ -540,7 +540,6 @@ internal sealed class ProceduralFlowParserBase
             .Replace("/*", " ")
             .Replace("*/", " ")
             .Trim();
-        clean = string.Join(' ', clean.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
         if (string.IsNullOrWhiteSpace(clean) || clean.Contains("??"))
         {
             return $"Branch {index}";
@@ -1899,12 +1898,8 @@ internal sealed class ProceduralFlowParserBase
         return sub.Length > maxLen ? sub[..maxLen] + "…" : sub;
     }
 
-    private static string Collapse(string s, int maxLen)
-    {
-        if (string.IsNullOrWhiteSpace(s)) return string.Empty;
-        var clean = string.Join(" ", s.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-        return clean.Length <= maxLen ? clean : string.Concat(clean.AsSpan(0, maxLen - 1), "…");
-    }
+    private static string Collapse(string s, int maxLen) =>
+        TSql.TSqlFragmentHelpers.CollapseAndTruncate(s, maxLen);
 
     private IReadOnlyList<TableSummary> BuildTableSummaries()
     {

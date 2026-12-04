@@ -29,23 +29,13 @@ public static class CrossObjectLinker
         {
             foreach (var obj in file.Document.Objects)
             {
-                if (obj.Kind is "Procedure" or "Function")
+                if (obj.Kind is "Procedure" or "Function" or "View")
                 {
                     var normFull = NormalizeIdentifier(obj.Name);
-                    var normShort = StripSchemaPrefix(normFull);
                     var entry = new IndexedCallable(file.FileId, obj);
-
-                    AddToBucket(callablesByFull, normFull, entry);
-                    AddToBucket(callablesByShort, normShort, entry);
-                }
-                else if (obj.Kind == "View")
-                {
-                    var normFull = NormalizeIdentifier(obj.Name);
-                    var normShort = StripSchemaPrefix(normFull);
-                    var entry = new IndexedCallable(file.FileId, obj);
-
-                    AddToBucket(viewsByFull, normFull, entry);
-                    AddToBucket(viewsByShort, normShort, entry);
+                    var isView = obj.Kind == "View";
+                    AddToBucket(isView ? viewsByFull : callablesByFull, normFull, entry);
+                    AddToBucket(isView ? viewsByShort : callablesByShort, StripSchemaPrefix(normFull), entry);
                 }
                 else if (obj.Kind == "Trigger" && !string.IsNullOrWhiteSpace(obj.TargetTable))
                 {

@@ -22,52 +22,18 @@ public static class JoinGraphBuilder
         public string? Schema { get; } = schema;
         public bool IsView { get; set; } = isView;
         public bool IsFilterOnly { get; set; } = isFilterOnly;
-        public List<string> Aliases { get; } = [];
-        public List<string> JoinColumns { get; } = [];
-        public List<string> SelectedColumns { get; } = [];
-        public List<TableSelectedColumn> SelectedColumnMappings { get; } = [];
-        public List<string> BranchIds { get; } = [];
-        public List<string> DmlOperations { get; } = [];
-        public HashSet<string> SeenAliases { get; } = new(StringComparer.OrdinalIgnoreCase);
-        public HashSet<string> SeenColumns { get; } = new(StringComparer.OrdinalIgnoreCase);
-        public HashSet<string> SeenSelectedColumns { get; } = new(StringComparer.OrdinalIgnoreCase);
-        public HashSet<string> SeenMappingKeys { get; } = new(StringComparer.OrdinalIgnoreCase);
-        public HashSet<string> SeenBranchIds { get; } = new(StringComparer.Ordinal);
-        public HashSet<string> SeenDmlOps { get; } = new(StringComparer.OrdinalIgnoreCase);
-
-        public void AddSelectedColumn(string col)
-        {
-            if (!string.IsNullOrWhiteSpace(col) && SeenSelectedColumns.Add(col))
-            {
-                SelectedColumns.Add(col);
-            }
-        }
+        public HashSet<string> Aliases { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> JoinColumns { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> SelectedColumns { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public OrderedDictionary<string, TableSelectedColumn> Mappings { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> BranchIds { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> DmlOperations { get; } = new(StringComparer.OrdinalIgnoreCase);
 
         public void AddMapping(string sourceCol, string? outputName, bool isComputed)
         {
             if (string.IsNullOrWhiteSpace(sourceCol)) return;
-            AddSelectedColumn(sourceCol);
-            var key = $"{sourceCol}->{outputName ?? string.Empty}";
-            if (SeenMappingKeys.Add(key))
-            {
-                SelectedColumnMappings.Add(new TableSelectedColumn(sourceCol, outputName, isComputed));
-            }
-        }
-
-        public void AddBranchId(string? branchId)
-        {
-            if (!string.IsNullOrWhiteSpace(branchId) && SeenBranchIds.Add(branchId))
-            {
-                BranchIds.Add(branchId);
-            }
-        }
-
-        public void AddDmlOperation(string? op)
-        {
-            if (!string.IsNullOrWhiteSpace(op) && SeenDmlOps.Add(op))
-            {
-                DmlOperations.Add(op);
-            }
+            SelectedColumns.Add(sourceCol);
+            Mappings.TryAdd($"{sourceCol}->{outputName ?? string.Empty}", new TableSelectedColumn(sourceCol, outputName, isComputed));
         }
     }
 
@@ -79,19 +45,9 @@ public static class JoinGraphBuilder
         public JoinEdgeKind JoinKind { get; set; } = kind;
         public bool IsOracleOuterPlus { get; set; } = isPlus;
         public bool IsFilterSubquery { get; set; } = isFilterSubquery;
-        public List<JoinColumnPair> ColumnPairs { get; } = [];
-        public List<string> BranchIds { get; } = [];
-        public HashSet<string> SeenPairs { get; } = new(StringComparer.OrdinalIgnoreCase);
-        public HashSet<string> SeenBranchIds { get; } = new(StringComparer.Ordinal);
+        public OrderedDictionary<string, JoinColumnPair> ColumnPairs { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> BranchIds { get; } = new(StringComparer.Ordinal);
         public SortedSet<int> LineNumbers { get; } = [];
-
-        public void AddBranchId(string? branchId)
-        {
-            if (!string.IsNullOrWhiteSpace(branchId) && SeenBranchIds.Add(branchId))
-            {
-                BranchIds.Add(branchId);
-            }
-        }
     }
 
     private sealed class MutableBranchMeta(
@@ -115,8 +71,7 @@ public static class JoinGraphBuilder
     {
         var tables = new Dictionary<string, MutableJoinTable>(StringComparer.OrdinalIgnoreCase);
         var edges = new Dictionary<string, MutableJoinEdge>(StringComparer.OrdinalIgnoreCase);
-        var branchOrder = new List<string>();
-        var branchMeta = new Dictionary<string, MutableBranchMeta>(StringComparer.Ordinal);
+        var branchMeta = new OrderedDictionary<string, MutableBranchMeta>(StringComparer.Ordinal);
         var viewProjectionsByView = new Dictionary<string, ViewProjectionSummary>(StringComparer.OrdinalIgnoreCase);
         var dmlProjections = new List<ViewProjectionSummary>();
         var fallbackSelectProjections = new List<ViewProjectionSummary>();
@@ -154,16 +109,14 @@ public static class JoinGraphBuilder
 
             if (tbl.IsView) entry.IsView = true;
             // Keep filter-subquery aliases off main data tables so 'a'/'b' from NOT EXISTS don't leak
-            if ((!relIsFilter || entry.IsFilterOnly) &&
-                !string.IsNullOrWhiteSpace(tbl.Alias) &&
-                entry.SeenAliases.Add(tbl.Alias))
+            if ((!relIsFilter || entry.IsFilterOnly) && !string.IsNullOrWhiteSpace(tbl.Alias))
             {
                 entry.Aliases.Add(tbl.Alias);
             }
             return entry;
         }
 
-        MutableBranchMeta? EnsureBranchMeta(
+        void EnsureBranchMeta(
             string? branchId,
             string? branchLabel,
             int line,
@@ -171,14 +124,8 @@ public static class JoinGraphBuilder
             string? targetTable = null,
             string? nodeId = null)
         {
-            if (string.IsNullOrWhiteSpace(branchId)) return null;
-            if (!branchMeta.TryGetValue(branchId, out var meta))
-            {
-                meta = new MutableBranchMeta(branchId, branchLabel ?? branchId, line, statementKind, targetTable, nodeId);
-                branchMeta[branchId] = meta;
-                branchOrder.Add(branchId);
-            }
-            return meta;
+            if (string.IsNullOrWhiteSpace(branchId)) return;
+            branchMeta.TryAdd(branchId, new MutableBranchMeta(branchId, branchLabel ?? branchId, line, statementKind, targetTable, nodeId));
         }
 
         foreach (var node in nodes)
@@ -228,19 +175,16 @@ public static class JoinGraphBuilder
                     }
 
                     var relBranchId = rel.BranchId ?? nodeEffectiveBranchId;
-                    src.AddBranchId(relBranchId);
-                    dst.AddBranchId(relBranchId);
+                    if (!string.IsNullOrWhiteSpace(relBranchId))
+                    {
+                        src.BranchIds.Add(relBranchId);
+                        dst.BranchIds.Add(relBranchId);
+                    }
 
                     foreach (var pair in rel.ColumnPairs)
                     {
-                        if (!string.IsNullOrWhiteSpace(pair.LeftColumn) && src.SeenColumns.Add(pair.LeftColumn))
-                        {
-                            src.JoinColumns.Add(pair.LeftColumn);
-                        }
-                        if (!string.IsNullOrWhiteSpace(pair.RightColumn) && dst.SeenColumns.Add(pair.RightColumn))
-                        {
-                            dst.JoinColumns.Add(pair.RightColumn);
-                        }
+                        if (!string.IsNullOrWhiteSpace(pair.LeftColumn)) src.JoinColumns.Add(pair.LeftColumn);
+                        if (!string.IsNullOrWhiteSpace(pair.RightColumn)) dst.JoinColumns.Add(pair.RightColumn);
                     }
 
                     var edgeKey = $"{src.Id}->{dst.Id}";
@@ -265,20 +209,19 @@ public static class JoinGraphBuilder
                         }
                     }
 
-                    edge.AddBranchId(relBranchId);
-                    if (relBranchId is not null && branchMeta.TryGetValue(relBranchId, out var bMeta))
+                    if (!string.IsNullOrWhiteSpace(relBranchId))
                     {
-                        bMeta.TableIds.Add(src.Id);
-                        bMeta.TableIds.Add(dst.Id);
+                        edge.BranchIds.Add(relBranchId);
+                        if (branchMeta.TryGetValue(relBranchId, out var bMeta))
+                        {
+                            bMeta.TableIds.Add(src.Id);
+                            bMeta.TableIds.Add(dst.Id);
+                        }
                     }
 
                     foreach (var pair in rel.ColumnPairs)
                     {
-                        var pk = $"{pair.LeftColumn}={pair.RightColumn}";
-                        if (edge.SeenPairs.Add(pk))
-                        {
-                            edge.ColumnPairs.Add(pair);
-                        }
+                        edge.ColumnPairs.TryAdd($"{pair.LeftColumn}={pair.RightColumn}", pair);
                         if (pair.Line > 0) edge.LineNumbers.Add(pair.Line);
                     }
 
@@ -323,7 +266,7 @@ public static class JoinGraphBuilder
                 var targetKey = $"{GetClusterKey(dmlTarget)}:{dmlTarget.TableName}";
                 if (tables.TryGetValue(targetKey, out var directTargetTable))
                 {
-                    directTargetTable.AddDmlOperation(opKind);
+                    directTargetTable.DmlOperations.Add(opKind);
                 }
 
                 dmlProjections.Add(new ViewProjectionSummary(
@@ -336,16 +279,7 @@ public static class JoinGraphBuilder
             }
         }
 
-        var tableByName = new Dictionary<string, List<MutableJoinTable>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var t in tables.Values)
-        {
-            if (!tableByName.TryGetValue(t.TableName, out var list))
-            {
-                list = [];
-                tableByName[t.TableName] = list;
-            }
-            list.Add(t);
-        }
+        var tableByName = tables.Values.ToLookup(t => t.TableName, StringComparer.OrdinalIgnoreCase);
 
         var projections = viewProjectionsByView.Count > 0
             ? viewProjectionsByView.Values.ToList()
@@ -362,11 +296,8 @@ public static class JoinGraphBuilder
         {
             foreach (var sc in proj.Columns)
             {
-                if (string.IsNullOrWhiteSpace(sc.SourceTable) ||
-                    !tableByName.TryGetValue(sc.SourceTable, out var matched))
-                {
-                    continue;
-                }
+                if (string.IsNullOrWhiteSpace(sc.SourceTable)) continue;
+                var matched = tableByName[sc.SourceTable];
 
                 var srcColLabel = sc.SourceColumns is { Count: > 1 }
                     ? string.Join(", ", sc.SourceColumns)
@@ -378,9 +309,9 @@ public static class JoinGraphBuilder
                     jt.AddMapping(srcColLabel, sc.OutputName, sc.IsComputed);
                     if (sc.SourceColumns is { Count: > 1 })
                     {
-                        foreach (var individualCol in sc.SourceColumns)
+                        foreach (var individualCol in sc.SourceColumns.Where(c => !string.IsNullOrWhiteSpace(c)))
                         {
-                            jt.AddSelectedColumn(individualCol);
+                            jt.SelectedColumns.Add(individualCol);
                         }
                     }
                 }
@@ -396,16 +327,13 @@ public static class JoinGraphBuilder
             {
                 foreach (var (tblName, cols) in byTbl)
                 {
-                    if (tableByName.TryGetValue(tblName, out var matched))
+                    foreach (var jt in tableByName[tblName])
                     {
-                        foreach (var jt in matched)
+                        foreach (var col in cols)
                         {
-                            foreach (var col in cols)
+                            if (!jt.SelectedColumns.Contains(col))
                             {
-                                if (!jt.SeenSelectedColumns.Contains(col))
-                                {
-                                    jt.AddMapping(col, null, false);
-                                }
+                                jt.AddMapping(col, null, false);
                             }
                         }
                     }
@@ -413,9 +341,8 @@ public static class JoinGraphBuilder
             }
         }
 
-        var branches = branchOrder.Count >= 2
-            ? branchOrder
-                .Select(id => branchMeta[id])
+        var branches = branchMeta.Count >= 2
+            ? branchMeta.Values
                 .Where(m => m.TableIds.Count > 0)
                 .Select(m => new JoinBranchSummary(m.Id, m.Label, m.StartLine, m.TableIds.Count, m.StatementKind, m.TargetTable, m.NodeId))
                 .ToList()
@@ -430,14 +357,14 @@ public static class JoinGraphBuilder
                     t.Server,
                     t.Database,
                     t.Schema,
-                    t.Aliases,
-                    t.JoinColumns,
+                    [.. t.Aliases],
+                    [.. t.JoinColumns],
                     t.IsView,
-                    t.SelectedColumns.Count > 0 ? t.SelectedColumns : null,
+                    t.SelectedColumns.Count > 0 ? [.. t.SelectedColumns] : null,
                     t.IsFilterOnly,
-                    t.SelectedColumnMappings.Count > 0 ? t.SelectedColumnMappings : null,
-                    t.BranchIds.Count > 0 ? t.BranchIds : null,
-                    t.DmlOperations.Count > 0 ? t.DmlOperations : null))
+                    t.Mappings.Count > 0 ? [.. t.Mappings.Values] : null,
+                    t.BranchIds.Count > 0 ? [.. t.BranchIds] : null,
+                    t.DmlOperations.Count > 0 ? [.. t.DmlOperations] : null))
                 .ToList(),
             Edges: edges.Values
                 .Select(e => new JoinGraphEdge(
@@ -446,10 +373,10 @@ public static class JoinGraphBuilder
                     e.TargetTableId,
                     e.JoinKind,
                     e.IsOracleOuterPlus,
-                    e.ColumnPairs,
+                    [.. e.ColumnPairs.Values],
                     e.LineNumbers.ToList(),
                     e.IsFilterSubquery,
-                    e.BranchIds.Count > 0 ? e.BranchIds : null))
+                    e.BranchIds.Count > 0 ? [.. e.BranchIds] : null))
                 .ToList(),
             Projections: projections.Count > 0 ? projections : null,
             Branches: branches is { Count: >= 2 } ? branches : null
