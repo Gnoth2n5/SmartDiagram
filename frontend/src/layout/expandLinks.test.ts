@@ -13,7 +13,7 @@ function docWithProc(objId: string, procName: string, nodes: FlowGraphDocument['
     tables: [],
     commentedBlocks: [],
     diagnostics: [],
-    metrics: { parseTimeMs: 1, totalLines: 20, nodeCount: nodes.length, edgeCount: edges.length, groupCount: 0, tableCount: 0, commentedBlockCount: 0 },
+    metrics: { parseTimeMs: 1, nodeCount: nodes.length, tableCount: 0 },
     lineage: null,
   };
 }
@@ -25,9 +25,9 @@ describe('expandCrossObjectLinks', () => {
       'obj_main',
       'P_Main',
       [
-        { id: 'n_1', kind: 'start', label: 'Start', subtitle: null, parentGroupId: null, targetTable: null, tables: [], sqlSnippet: '', leadingComment: null, details: null, span, isNoise: false },
-        { id: 'n_2', kind: 'exec', label: 'P_Child', subtitle: null, parentGroupId: null, targetTable: null, tables: [], sqlSnippet: 'EXEC P_Child', leadingComment: null, details: { conditionSummary: null, joins: [], whereSummary: null, execTarget: 'P_Child', isDynamicSql: false, triggerTable: null, triggerEvents: null }, span, isNoise: false },
-        { id: 'n_3', kind: 'end', label: 'End', subtitle: null, parentGroupId: null, targetTable: null, tables: [], sqlSnippet: 'END', leadingComment: null, details: null, span, isNoise: false },
+        { id: 'n_1', kind: 'start', label: 'Start', subtitle: null, parentGroupId: null, targetTable: null, tables: [], sqlSnippet: '', leadingComment: null, details: null, span },
+        { id: 'n_2', kind: 'exec', label: 'P_Child', subtitle: null, parentGroupId: null, targetTable: null, tables: [], sqlSnippet: 'EXEC P_Child', leadingComment: null, details: { conditionSummary: null, joins: [], whereSummary: null, execTarget: 'P_Child', isDynamicSql: false, triggerTable: null, triggerEvents: null }, span },
+        { id: 'n_3', kind: 'end', label: 'End', subtitle: null, parentGroupId: null, targetTable: null, tables: [], sqlSnippet: 'END', leadingComment: null, details: null, span },
       ],
       [
         { id: 'e_1', source: 'n_1', target: 'n_2', kind: 'sequential', label: null },
@@ -39,9 +39,9 @@ describe('expandCrossObjectLinks', () => {
       'obj_child',
       'P_Child',
       [
-        { id: 'c_1', kind: 'start', label: 'Start', subtitle: null, parentGroupId: null, targetTable: null, tables: [], sqlSnippet: '', leadingComment: null, details: null, span, isNoise: false },
-        { id: 'c_2', kind: 'insert', label: 'AuditLog', subtitle: null, parentGroupId: null, targetTable: null, tables: [], sqlSnippet: 'INSERT INTO AuditLog ...', leadingComment: null, details: null, span, isNoise: false },
-        { id: 'c_3', kind: 'end', label: 'End', subtitle: null, parentGroupId: null, targetTable: null, tables: [], sqlSnippet: 'END', leadingComment: null, details: null, span, isNoise: false },
+        { id: 'c_1', kind: 'start', label: 'Start', subtitle: null, parentGroupId: null, targetTable: null, tables: [], sqlSnippet: '', leadingComment: null, details: null, span },
+        { id: 'c_2', kind: 'insert', label: 'AuditLog', subtitle: null, parentGroupId: null, targetTable: null, tables: [], sqlSnippet: 'INSERT INTO AuditLog ...', leadingComment: null, details: null, span },
+        { id: 'c_3', kind: 'end', label: 'End', subtitle: null, parentGroupId: null, targetTable: null, tables: [], sqlSnippet: 'END', leadingComment: null, details: null, span },
       ],
       [
         { id: 'ce_1', source: 'c_1', target: 'c_2', kind: 'sequential', label: null },
@@ -92,7 +92,7 @@ describe('expandCrossObjectLinks', () => {
       'obj_self',
       'P_Self',
       [
-        { id: 'n_1', kind: 'exec', label: 'P_Self', subtitle: null, parentGroupId: null, targetTable: null, tables: [], sqlSnippet: 'EXEC P_Self', leadingComment: null, details: null, span, isNoise: false },
+        { id: 'n_1', kind: 'exec', label: 'P_Self', subtitle: null, parentGroupId: null, targetTable: null, tables: [], sqlSnippet: 'EXEC P_Self', leadingComment: null, details: null, span },
       ],
       []
     );

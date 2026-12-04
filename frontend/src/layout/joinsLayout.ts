@@ -1,17 +1,26 @@
-import ELK, { type ElkExtendedEdge, type ElkNode, type ElkPort } from 'elkjs/lib/elk-api.js';
-import elkWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
+import type { ElkExtendedEdge, ElkNode, ElkPort } from 'elkjs/lib/elk-api.js';
 import { MarkerType, type Edge, type Node } from '@xyflow/react';
+import { elk } from './elkInstance';
 import type {
   JoinEdgeKind,
   JoinGraph,
   JoinGraphEdge,
   JoinTableNode,
   SelectedColumnInfo,
+  TableSelectedColumn,
   ViewProjectionSummary,
 } from '../types/flowGraph';
 import type { ElkPoint } from '../components/edges/ElkRoutedEdge';
 
-const elk = new ELK({ workerUrl: elkWorkerUrl });
+export function getSelectedColumnMappings(table: JoinTableNode): TableSelectedColumn[] {
+  return table.selectedColumnMappings?.length
+    ? table.selectedColumnMappings
+    : (table.selectedColumns ?? []).map((col) => ({
+        sourceColumn: col,
+        outputName: null,
+        isComputed: false,
+      }));
+}
 
 export const VIEW_OUTPUT_NODE_ID = '__view_output__';
 
@@ -294,7 +303,6 @@ export async function layoutJoinGraph(
 
   const tableLookup = new Map(visibleTables.map((t) => [t.id, t]));
   const nodeDims = new Map<string, { width: number; height: number }>();
-  const selPortYMap = new Map<string, number>();
   const keyIndexLookup = new Map<string, Map<string, number>>();
   const tablePortMap = new Map<string, Map<string, number>>();
 
@@ -302,7 +310,6 @@ export async function layoutJoinGraph(
   for (const tbl of visibleTables) {
     const dims = computeJoinTableDimensions(tbl);
     nodeDims.set(tbl.id, { width: dims.width, height: dims.height });
-    selPortYMap.set(tbl.id, dims.selPortY);
 
     const kMap = new Map<string, number>();
     const pMap = new Map<string, number>();
@@ -687,75 +694,39 @@ export async function layoutJoinGraph(
       const assigned = joinHandleAssignments.get(e.id) ?? { sourceHandle: 'key-r-0', targetHandle: 'key-l-0' };
       const isDirectional = Boolean(e.isFilterSubquery) || e.joinKind !== 'inner';
 
-      if (isBackwardReverse) {
-        return {
-          id: e.id,
-          source: e.sourceTableId,
-          target: e.targetTableId,
-          sourceHandle: 'bottom-src',
-          targetHandle: 'bottom-tgt',
-          type: 'smoothstep',
-          pathOptions: { offset: 28, borderRadius: 12 },
-          animated: isRelated && hasSelection,
-          label: labelText,
-          data: { joinEdge: e },
-          style: {
-            stroke: st.stroke,
-            strokeWidth: e.id === selectedEdgeId ? 2.8 : isRelated ? 2 : 1.2,
-            strokeDasharray: st.dashed ? '6 4' : undefined,
-            opacity: isRelated ? 1 : 0.16,
-          },
-          labelStyle: {
-            fill: '#e2e8f0',
-            fontSize: 10,
-            fontWeight: 600,
-            opacity: isRelated ? 1 : 0.22,
-          },
-          labelBgStyle: {
-            fill: '#0f172a',
-            fillOpacity: isRelated ? 0.92 : 0.4,
-          },
-          labelBgPadding: [5, 2] as [number, number],
-          labelBgBorderRadius: 4,
-          ...(isDirectional
-            ? {
-                markerEnd: {
-                  type: MarkerType.Arrow,
-                  color: st.stroke,
-                  width: 15,
-                  height: 15,
-                },
-              }
-            : {}),
-          zIndex: 1,
-        };
-      }
-
-      const labelPosition = allocateClearLabelPos(e.id, labelText);
-
       return {
         id: e.id,
         source: e.sourceTableId,
         target: e.targetTableId,
-        sourceHandle: assigned.sourceHandle,
-        targetHandle: assigned.targetHandle,
-        type: 'elkRouted',
+        sourceHandle: isBackwardReverse ? 'bottom-src' : assigned.sourceHandle,
+        targetHandle: isBackwardReverse ? 'bottom-tgt' : assigned.targetHandle,
+        type: isBackwardReverse ? 'smoothstep' : 'elkRouted',
+        ...(isBackwardReverse ? { pathOptions: { offset: 28, borderRadius: 12 } } : {}),
         animated: isRelated && hasSelection,
         label: labelText,
-        data: {
-          joinEdge: e,
-          elkPoints: elkPointsMap.get(e.id),
-          labelPosition,
-        },
+        data: isBackwardReverse
+          ? { joinEdge: e }
+          : {
+              joinEdge: e,
+              elkPoints: elkPointsMap.get(e.id),
+              labelPosition: allocateClearLabelPos(e.id, labelText),
+            },
         style: {
           stroke: st.stroke,
           strokeWidth: e.id === selectedEdgeId ? 2.8 : isRelated ? 2 : 1.2,
           strokeDasharray: st.dashed ? '6 4' : undefined,
           opacity: isRelated ? 1 : 0.16,
         },
-        labelStyle: {
-          opacity: isRelated ? 1 : 0.22,
-        },
+        labelStyle: isBackwardReverse
+          ? { fill: '#e2e8f0', fontSize: 10, fontWeight: 600, opacity: isRelated ? 1 : 0.22 }
+          : { opacity: isRelated ? 1 : 0.22 },
+        ...(isBackwardReverse
+          ? {
+              labelBgStyle: { fill: '#0f172a', fillOpacity: isRelated ? 0.92 : 0.4 },
+              labelBgPadding: [5, 2] as [number, number],
+              labelBgBorderRadius: 4,
+            }
+          : {}),
         ...(isDirectional
           ? {
               markerEnd: {
@@ -806,7 +777,6 @@ export async function layoutJoinGraph(
         animated: isRelated && hasSelection,
         label: colLabel,
         data: {
-          isProjection: true,
           elkPoints: elkPointsMap.get(edgeId),
           labelPosition,
         },

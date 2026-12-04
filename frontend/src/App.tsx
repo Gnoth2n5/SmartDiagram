@@ -10,33 +10,14 @@ export default function App() {
   const initWorkspace = useDiagramStore((s) => s.initWorkspace);
   const showSqlEditor = useDiagramStore((s) => s.showSqlEditor);
   const toggleSqlEditor = useDiagramStore((s) => s.toggleSqlEditor);
+  const requestFitView = useDiagramStore((s) => s.requestFitView);
   const [editorWidthPct, setEditorWidthPct] = useState(37);
-  const [fitTrigger, setFitTrigger] = useState(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const draggingRef = useRef(false);
   const didMountRef = useRef(false);
 
   useEffect(() => {
     void initWorkspace();
   }, [initWorkspace]);
-
-  useEffect(() => {
-    const onMouseMove = (e: MouseEvent) => {
-      if (!draggingRef.current || !containerRef.current) return;
-      const rect = containerRef.current.getBoundingClientRect();
-      const pct = ((e.clientX - rect.left) / rect.width) * 100;
-      setEditorWidthPct(Math.max(20, Math.min(65, pct)));
-    };
-    const onMouseUp = () => {
-      draggingRef.current = false;
-    };
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
-    return () => {
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-    };
-  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -55,15 +36,15 @@ export default function App() {
       return;
     }
     const timer = window.setTimeout(() => {
-      setFitTrigger((c) => c + 1);
+      requestFitView();
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [showSqlEditor]);
+  }, [showSqlEditor, requestFitView]);
 
   return (
     <ReactFlowProvider>
       <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden">
-        <Toolbar onFitView={() => setFitTrigger((c) => c + 1)} />
+        <Toolbar />
 
         <div ref={containerRef} className="flex-1 min-h-0 flex overflow-hidden">
           <div
@@ -78,15 +59,18 @@ export default function App() {
             <div
               role="separator"
               aria-orientation="vertical"
-              onMouseDown={() => {
-                draggingRef.current = true;
+              onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+              onPointerMove={(e) => {
+                if (!e.currentTarget.hasPointerCapture(e.pointerId) || !containerRef.current) return;
+                const rect = containerRef.current.getBoundingClientRect();
+                setEditorWidthPct(Math.max(20, Math.min(65, ((e.clientX - rect.left) / rect.width) * 100)));
               }}
               className="w-1.5 h-full bg-slate-900 hover:bg-cyan-500/60 border-x border-slate-800 cursor-col-resize shrink-0 transition-colors"
             />
           )}
 
           <div className="flex-1 min-w-0 h-full">
-            <DiagramCanvas fitTrigger={fitTrigger} />
+            <DiagramCanvas />
           </div>
 
           <InspectorPanel />

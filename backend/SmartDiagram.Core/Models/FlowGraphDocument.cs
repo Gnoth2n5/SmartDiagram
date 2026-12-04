@@ -18,15 +18,9 @@ public sealed record CommentedBlockInfo(
 
 public sealed record ParseMetrics(
     long ParseTimeMs,
-    int TotalLines,
     int NodeCount,
-    int EdgeCount,
-    int GroupCount,
-    int TableCount,
-    int CommentedBlockCount
+    int TableCount
 );
-
-public sealed record ParseOptions(bool IncludeCommentedBlocks = true);
 
 public sealed record FlowGraphDocument(
     string Dialect,

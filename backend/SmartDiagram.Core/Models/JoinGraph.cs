@@ -36,7 +36,6 @@ public sealed record JoinBranchSummary(
     string Label,
     int StartLine,
     int TableCount,
-    int EdgeCount,
     string? StatementKind = null,
     string? TargetTable = null,
     string? NodeId = null

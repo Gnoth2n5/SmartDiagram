@@ -1,22 +1,18 @@
 import type { Edge, Node, Rect } from '@xyflow/react';
 import { filterAndContractGraph } from '../layout/filterGraph';
+import { DEFAULT_NOISE_FILTERS, type NoiseFilters } from '../store/useDiagramStore';
 import type {
   DataLineageGraph,
   FlowGraphDocument,
+  JoinGraphEdge,
+  LineageEdge,
+  ViewProjectionSummary,
   WorkspaceFileInput,
   WorkspaceParseResult,
 } from '../types/flowGraph';
 
-export interface ExportNoiseFilters {
-  showPrint: boolean;
-  showSet: boolean;
-  showWaitfor: boolean;
-  showDeclare: boolean;
-  showCommentedBlocks: boolean;
-}
-
 export interface ExportTextOptions {
-  filters?: ExportNoiseFilters;
+  filters?: NoiseFilters;
   showIndirectLineage?: boolean;
   showFilterJoinSubqueries?: boolean;
   selectedJoinBranchId?: string | null;
@@ -30,13 +26,48 @@ export interface ExportImageParams {
   fileBaseName: string;
 }
 
-const DEFAULT_EXPORT_FILTERS: ExportNoiseFilters = {
-  showPrint: false,
-  showSet: true,
-  showWaitfor: true,
-  showDeclare: true,
-  showCommentedBlocks: false,
-};
+const DEFAULT_EXPORT_FILTERS = DEFAULT_NOISE_FILTERS;
+
+function filterJoinEdges(
+  edges: JoinGraphEdge[],
+  branchId: string | null,
+  showFilterSub: boolean
+): JoinGraphEdge[] {
+  return edges.filter(
+    (e) =>
+      (showFilterSub || !e.isFilterSubquery) &&
+      (!branchId || !e.branchIds?.length || e.branchIds.includes(branchId))
+  );
+}
+
+function formatJoinKindLabel(edge: JoinGraphEdge): string {
+  if (edge.isFilterSubquery) return 'NOT EXISTS';
+  if (edge.joinKind === 'left' && edge.isOracleOuterPlus) return 'LEFT (+)';
+  return edge.joinKind.toUpperCase();
+}
+
+function filterActiveProjections(
+  projections: ViewProjectionSummary[] | null | undefined,
+  branchId: string | null
+): ViewProjectionSummary[] {
+  const list = projections ?? [];
+  return branchId
+    ? list.filter((p) => !p.branchId || p.branchId === branchId)
+    : list.filter(
+        (p, _, arr) =>
+          arr.length === 1 || !p.operationKind || p.operationKind === 'view' || p.operationKind === 'select'
+      );
+}
+
+function filterLineageEdges(edges: LineageEdge[], showIndirect: boolean): LineageEdge[] {
+  return showIndirect ? edges : edges.filter((e) => !e.edgeKind || e.edgeKind === 'direct');
+}
+
+function downloadBlob(blob: Blob, filename: string, revokeDelayMs = 1500): void {
+  const url = URL.createObjectURL(blob);
+  triggerDownload(url, filename);
+  setTimeout(() => URL.revokeObjectURL(url), revokeDelayMs);
+}
 
 function sanitizeId(id: string): string {
   return id.replace(/[^a-zA-Z0-9_]/g, '_');
@@ -56,13 +87,7 @@ export function generateMermaid(
     const branchId = options?.selectedJoinBranchId ?? null;
     const showFilterSub = options?.showFilterJoinSubqueries ?? false;
 
-    const visibleEdges = jg.edges.filter((e) => {
-      if (!showFilterSub && e.isFilterSubquery) return false;
-      if (branchId && e.branchIds && e.branchIds.length > 0 && !e.branchIds.includes(branchId)) {
-        return false;
-      }
-      return true;
-    });
+    const visibleEdges = filterJoinEdges(jg.edges, branchId, showFilterSub);
 
     const activeTableIds = new Set<string>();
     for (const e of visibleEdges) {
@@ -90,11 +115,7 @@ export function generateMermaid(
     }
 
     for (const edge of visibleEdges) {
-      const prefix = edge.isFilterSubquery
-        ? 'NOT EXISTS'
-        : edge.joinKind === 'left' && edge.isOracleOuterPlus
-          ? 'LEFT (+)'
-          : edge.joinKind.toUpperCase();
+      const prefix = formatJoinKindLabel(edge);
       const cols = edge.columnPairs
         .map((p) => (p.leftColumn === p.rightColumn ? p.leftColumn : `${p.leftColumn}=${p.rightColumn}`))
         .join(', ');
@@ -105,12 +126,7 @@ export function generateMermaid(
       );
     }
 
-    const activeProjections = branchId
-      ? (jg.projections ?? []).filter((p) => !p.branchId || p.branchId === branchId)
-      : (jg.projections ?? []).filter(
-          (p, _, arr) =>
-            arr.length === 1 || !p.operationKind || p.operationKind === 'view' || p.operationKind === 'select'
-        );
+    const activeProjections = filterActiveProjections(jg.projections, branchId);
 
     for (const proj of activeProjections) {
       const projId = sanitizeId(`view_output_${proj.viewName}_${proj.startLine}`);
@@ -150,10 +166,7 @@ export function generateMermaid(
 
   const lineage = doc.lineage ?? options?.fallbackLineage ?? null;
   if (viewMode === 'lineage' && lineage) {
-    const showIndirect = options?.showIndirectLineage ?? true;
-    const visibleEdges = showIndirect
-      ? lineage.edges
-      : lineage.edges.filter((e) => !e.edgeKind || e.edgeKind === 'direct');
+    const visibleEdges = filterLineageEdges(lineage.edges, options?.showIndirectLineage ?? true);
     const emittedTableIds = new Set<string>();
 
     const lines: string[] = ['flowchart LR'];
@@ -294,11 +307,8 @@ export function generateMarkdownReport(
   }
 
   if (viewMode === 'lineage' && effectiveLineage && effectiveLineage.edges.length > 0) {
-    const showIndirect = options?.showIndirectLineage ?? true;
     const tableLookup = new Map(effectiveLineage.tables.map((t) => [t.id, t.tableName]));
-    const visibleEdges = showIndirect
-      ? effectiveLineage.edges
-      : effectiveLineage.edges.filter((e) => !e.edgeKind || e.edgeKind === 'direct');
+    const visibleEdges = filterLineageEdges(effectiveLineage.edges, options?.showIndirectLineage ?? true);
 
     lines.push(
       '',
@@ -323,13 +333,7 @@ export function generateMarkdownReport(
     const tableLookup = new Map(jg.tables.map((t) => [t.id, t.tableName]));
     const showFilterSub = options?.showFilterJoinSubqueries ?? false;
     const branchId = options?.selectedJoinBranchId ?? null;
-    const visibleEdges = jg.edges.filter((e) => {
-      if (!showFilterSub && e.isFilterSubquery) return false;
-      if (branchId && e.branchIds && e.branchIds.length > 0 && !e.branchIds.includes(branchId)) {
-        return false;
-      }
-      return true;
-    });
+    const visibleEdges = filterJoinEdges(jg.edges, branchId, showFilterSub);
 
     if (visibleEdges.length > 0) {
       lines.push(
@@ -342,11 +346,7 @@ export function generateMarkdownReport(
       for (const edge of visibleEdges) {
         const leftName = tableLookup.get(edge.sourceTableId) ?? edge.sourceTableId;
         const rightName = tableLookup.get(edge.targetTableId) ?? edge.targetTableId;
-        const kind = edge.isFilterSubquery
-          ? 'NOT EXISTS'
-          : edge.joinKind === 'left' && edge.isOracleOuterPlus
-            ? 'LEFT (+)'
-            : edge.joinKind.toUpperCase();
+        const kind = formatJoinKindLabel(edge);
         const conds =
           edge.columnPairs.length > 0
             ? edge.columnPairs.map((p) => `${p.leftColumn} = ${p.rightColumn}`).join(', ')
@@ -356,12 +356,7 @@ export function generateMarkdownReport(
       }
     }
 
-    const exportProjections = branchId
-      ? (jg.projections ?? []).filter((p) => !p.branchId || p.branchId === branchId)
-      : (jg.projections ?? []).filter(
-          (p, _, arr) =>
-            arr.length === 1 || !p.operationKind || p.operationKind === 'view' || p.operationKind === 'select'
-        );
+    const exportProjections = filterActiveProjections(jg.projections, branchId);
 
     for (const proj of exportProjections) {
       if (proj.columns.length === 0) continue;
@@ -659,10 +654,7 @@ export async function exportDiagramImage(
   const { svgString, width, height } = buildSelfContainedSvg(viewportEl, fullBounds, format);
 
   if (format === 'svg') {
-    const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    triggerDownload(url, `${params.fileBaseName}.svg`);
-    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    downloadBlob(new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' }), `${params.fileBaseName}.svg`);
     return;
   }
 
@@ -693,16 +685,11 @@ export async function exportDiagramImage(
     );
   });
 
-  const pngUrl = URL.createObjectURL(pngBlob);
-  triggerDownload(pngUrl, `${params.fileBaseName}.png`);
-  setTimeout(() => URL.revokeObjectURL(pngUrl), 1500);
+  downloadBlob(pngBlob, `${params.fileBaseName}.png`);
 }
 
 export function downloadTextFile(content: string, filename: string, mimeType = 'text/plain;charset=utf-8'): void {
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  triggerDownload(url, filename);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadBlob(new Blob([content], { type: mimeType }), filename, 1000);
 }
 
 export function serializeWorkspaceJson(tabs: WorkspaceFileInput[]): string {

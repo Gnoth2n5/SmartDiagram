@@ -1,29 +1,4 @@
-import type {
-  FlowGraphDocument,
-  SqlDialectDescriptor,
-  WorkspaceFileInput,
-  WorkspaceParseResult,
-} from '../types/flowGraph';
-
-export async function parseSql(
-  sql: string,
-  dialect = 'tsql',
-  signal?: AbortSignal
-): Promise<FlowGraphDocument> {
-  const response = await fetch('/api/parse', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sql, dialect, includeCommentedBlocks: true }),
-    signal,
-  });
-
-  if (!response.ok) {
-    const errText = await response.text();
-    throw new Error(errText || `Parse failed (${response.status})`);
-  }
-
-  return (await response.json()) as FlowGraphDocument;
-}
+import type { WorkspaceFileInput, WorkspaceParseResult } from '../types/flowGraph';
 
 export async function parseWorkspace(
   files: WorkspaceFileInput[],
@@ -42,14 +17,6 @@ export async function parseWorkspace(
   }
 
   return (await response.json()) as WorkspaceParseResult;
-}
-
-export async function fetchDialects(): Promise<SqlDialectDescriptor[]> {
-  const response = await fetch('/api/dialects');
-  if (!response.ok) {
-    throw new Error(`Failed to fetch dialects (${response.status})`);
-  }
-  return (await response.json()) as SqlDialectDescriptor[];
 }
 
 export async function detectSqlDialect(sql: string): Promise<string> {

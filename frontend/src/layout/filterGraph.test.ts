@@ -20,7 +20,6 @@ function makeDoc(): FlowGraphDocument {
         leadingComment: null,
         details: null,
         span,
-        isNoise: false,
       },
       {
         id: 'n2',
@@ -34,7 +33,6 @@ function makeDoc(): FlowGraphDocument {
         leadingComment: null,
         details: null,
         span,
-        isNoise: true,
       },
       {
         id: 'n3',
@@ -72,7 +70,6 @@ function makeDoc(): FlowGraphDocument {
         leadingComment: null,
         details: null,
         span,
-        isNoise: false,
       },
       {
         id: 'n4',
@@ -86,7 +83,6 @@ function makeDoc(): FlowGraphDocument {
         leadingComment: null,
         details: null,
         span,
-        isNoise: false,
       },
     ],
     edges: [
@@ -111,12 +107,8 @@ function makeDoc(): FlowGraphDocument {
     diagnostics: [],
     metrics: {
       parseTimeMs: 1,
-      totalLines: 10,
       nodeCount: 4,
-      edgeCount: 4,
-      groupCount: 1,
       tableCount: 1,
-      commentedBlockCount: 0,
     },
     lineage: null,
   };

@@ -119,41 +119,32 @@ internal static class ProceduralDmlExtractor
         else if (first.IsKeyword("DELETE"))
         {
             var pos = verbIdx + 1;
+            string? aliasName = null;
             if (pos < tokens.Count && !tokens[pos].IsKeyword("FROM") && tokens[pos].IsIdentOrWord)
             {
-                var aliasName = tokens[pos].Value;
+                aliasName = tokens[pos].Value;
                 pos++;
-                if (pos < tokens.Count && tokens[pos].IsKeyword("FROM")) pos++;
-                var parsed = ReadTableName(tokens, pos, TableOperation.Delete, cteNames, inTriggerContext);
-                if (parsed is not null)
-                {
-                    targetTable = parsed.Value.Ref;
-                    AddUnique(tables, seenKeyIndexes, targetTable);
-                    pos = parsed.Value.NextIdx;
-                    var aliasMap = new Dictionary<string, TableReference>(StringComparer.OrdinalIgnoreCase);
-                    AnalyzeQueryScope(
-                        tokens, pos, cteNames, inTriggerContext, isFilterSubquery: false, branchId,
-                        tables, seenKeyIndexes, joins, joinRelations, selectedColumnsByTable,
-                        updateAliasMap: aliasMap, externalDerivedAnchors, externalDerivedProjections);
-                    if (!string.Equals(aliasName, targetTable.TableName, StringComparison.OrdinalIgnoreCase) &&
-                        aliasMap.TryGetValue(aliasName, out var resolved))
-                    {
-                        targetTable = resolved with { Operation = TableOperation.Delete };
-                    }
-                }
             }
-            else
+            if (pos < tokens.Count && tokens[pos].IsKeyword("FROM")) pos++;
+
+            var parsed = ReadTableName(tokens, pos, TableOperation.Delete, cteNames, inTriggerContext);
+            if (parsed is not null)
             {
-                if (pos < tokens.Count && tokens[pos].IsKeyword("FROM")) pos++;
-                var parsed = ReadTableName(tokens, pos, TableOperation.Delete, cteNames, inTriggerContext);
-                if (parsed is not null)
+                targetTable = parsed.Value.Ref;
+                AddUnique(tables, seenKeyIndexes, targetTable);
+                var aliasMap = aliasName is not null
+                    ? new Dictionary<string, TableReference>(StringComparer.OrdinalIgnoreCase)
+                    : null;
+                AnalyzeQueryScope(
+                    tokens, parsed.Value.NextIdx, cteNames, inTriggerContext, isFilterSubquery: false, branchId,
+                    tables, seenKeyIndexes, joins, joinRelations, selectedColumnsByTable,
+                    updateAliasMap: aliasMap, externalDerivedAnchors, externalDerivedProjections);
+                if (aliasName is not null &&
+                    aliasMap is not null &&
+                    !string.Equals(aliasName, targetTable.TableName, StringComparison.OrdinalIgnoreCase) &&
+                    aliasMap.TryGetValue(aliasName, out var resolved))
                 {
-                    targetTable = parsed.Value.Ref;
-                    AddUnique(tables, seenKeyIndexes, targetTable);
-                    AnalyzeQueryScope(
-                        tokens, parsed.Value.NextIdx, cteNames, inTriggerContext, isFilterSubquery: false, branchId,
-                        tables, seenKeyIndexes, joins, joinRelations, selectedColumnsByTable,
-                        updateAliasMap: null, externalDerivedAnchors, externalDerivedProjections);
+                    targetTable = resolved with { Operation = TableOperation.Delete };
                 }
             }
         }
@@ -252,7 +243,7 @@ internal static class ProceduralDmlExtractor
 
         for (var bIdx = 0; bIdx < branches.Count; bIdx++)
         {
-            var branch = UnwrapOuterParens(branches[bIdx]);
+            var branch = UnwrapOuterParens(branches[bIdx].Tokens);
             if (branch.Count == 0) continue;
 
             var res = AnalyzeSingleBranch(
@@ -354,7 +345,7 @@ internal static class ProceduralDmlExtractor
                 {
                     if (!string.IsNullOrWhiteSpace(derivedAlias))
                     {
-                        localAliases[derivedAlias] = extAnchor with { Alias = extAnchor.Alias };
+                        localAliases[derivedAlias] = extAnchor;
                     }
                     branchAnchor ??= extAnchor;
                     return extAnchor;
@@ -559,19 +550,7 @@ internal static class ProceduralDmlExtractor
         Dictionary<string, List<string>> selectedColumnsByTable)
     {
         var result = new List<SelectedColumnInfo>();
-        var selectIdx = -1;
-        var depth = 0;
-
-        for (var i = 0; i < branch.Count; i++)
-        {
-            if (branch[i].IsSymbol("(")) depth++;
-            else if (branch[i].IsSymbol(")")) depth = Math.Max(0, depth - 1);
-            else if (depth == 0 && branch[i].IsKeyword("SELECT"))
-            {
-                selectIdx = i;
-                break;
-            }
-        }
+        var selectIdx = FindDepthZeroKeyword(branch, "SELECT");
 
         if (selectIdx < 0)
         {
@@ -586,7 +565,7 @@ internal static class ProceduralDmlExtractor
         }
 
         var listEnd = cursor;
-        depth = 0;
+        var depth = 0;
         while (listEnd < branch.Count)
         {
             var t = branch[listEnd];
@@ -636,7 +615,7 @@ internal static class ProceduralDmlExtractor
             var line = item[0].Line;
             string outputName;
             List<SqlToken> exprTokens;
-            var asIdx = FindTopLevelAs(item);
+            var asIdx = FindDepthZeroKeyword(item, "AS");
             if (asIdx >= 0 && asIdx + 1 < item.Count && item[asIdx + 1].IsIdentOrWord)
             {
                 outputName = item[asIdx + 1].Value;
@@ -707,6 +686,16 @@ internal static class ProceduralDmlExtractor
                 }
             }
 
+            void InheritProjection(SelectedColumnInfo innerProj, bool setExpr)
+            {
+                var innerCols = innerProj.SourceColumns is { Count: > 0 }
+                    ? innerProj.SourceColumns
+                    : (!string.IsNullOrWhiteSpace(innerProj.SourceColumn) ? new[] { innerProj.SourceColumn } : Array.Empty<string>());
+                AddSourceRef(innerProj.SourceTable, innerCols);
+                if (innerProj.IsComputed) inheritedComputed = true;
+                if (setExpr) inheritedExpr = innerProj.Expression;
+            }
+
             // Scan alias.col references inside exprTokens
             for (var k = 0; k + 2 < exprTokens.Count; k++)
             {
@@ -725,12 +714,7 @@ internal static class ProceduralDmlExtractor
 
                 if (derivedProjections.TryGetValue(alias, out var dMap) && dMap.TryGetValue(col, out var innerProj))
                 {
-                    var innerCols = innerProj.SourceColumns is { Count: > 0 }
-                        ? innerProj.SourceColumns
-                        : (!string.IsNullOrWhiteSpace(innerProj.SourceColumn) ? new[] { innerProj.SourceColumn } : Array.Empty<string>());
-                    AddSourceRef(innerProj.SourceTable, innerCols);
-                    if (innerProj.IsComputed) inheritedComputed = true;
-                    if (exprTokens.Count == 3) inheritedExpr ??= innerProj.Expression;
+                    InheritProjection(innerProj, exprTokens.Count == 3 && inheritedExpr is null);
                 }
                 else if (localAliases.TryGetValue(alias, out var tblRef))
                 {
@@ -747,12 +731,7 @@ internal static class ProceduralDmlExtractor
                 {
                     if (dMap.TryGetValue(bareName, out var innerProj))
                     {
-                        var innerCols = innerProj.SourceColumns is { Count: > 0 }
-                            ? innerProj.SourceColumns
-                            : (!string.IsNullOrWhiteSpace(innerProj.SourceColumn) ? new[] { innerProj.SourceColumn } : Array.Empty<string>());
-                        AddSourceRef(innerProj.SourceTable, innerCols);
-                        if (innerProj.IsComputed) inheritedComputed = true;
-                        inheritedExpr = innerProj.Expression;
+                        InheritProjection(innerProj, setExpr: true);
                         break;
                     }
                 }
@@ -789,14 +768,14 @@ internal static class ProceduralDmlExtractor
         return result;
     }
 
-    private static int FindTopLevelAs(IReadOnlyList<SqlToken> tokens)
+    internal static int FindDepthZeroKeyword(IReadOnlyList<SqlToken> tokens, string keyword, int startIndex = 0)
     {
         var depth = 0;
-        for (var i = 0; i < tokens.Count; i++)
+        for (var i = startIndex; i < tokens.Count; i++)
         {
             if (tokens[i].IsSymbol("(")) depth++;
             else if (tokens[i].IsSymbol(")")) depth = Math.Max(0, depth - 1);
-            else if (depth == 0 && tokens[i].IsKeyword("AS")) return i;
+            else if (depth == 0 && tokens[i].IsKeyword(keyword)) return i;
         }
         return -1;
     }
@@ -960,22 +939,25 @@ internal static class ProceduralDmlExtractor
         return i < endExclusive && (tokens[i].IsKeyword("SELECT") || tokens[i].IsKeyword("WITH"));
     }
 
-    private static List<SqlToken> UnwrapOuterParens(List<SqlToken> tokens)
+    internal static List<SqlToken> UnwrapOuterParens(IReadOnlyList<SqlToken> tokens)
     {
-        var current = tokens;
+        var current = tokens as List<SqlToken> ?? tokens.ToList();
         while (current.Count >= 2 && current[0].IsSymbol("(") && current[^1].IsSymbol(")"))
         {
             var closeIdx = FindMatchingParen(current, 0);
             if (closeIdx != current.Count - 1) break;
-            current = current.Skip(1).Take(current.Count - 2).ToList();
+            current = current.GetRange(1, current.Count - 2);
         }
         return current;
     }
 
-    private static List<List<SqlToken>> SplitTopLevelSetBranches(IReadOnlyList<SqlToken> tokens)
+    internal static List<(List<SqlToken> Tokens, string? SetOpLabel)> SplitTopLevelSetBranches(IReadOnlyList<SqlToken> tokens)
     {
-        var result = new List<List<SqlToken>>();
+        var result = new List<(List<SqlToken>, string?)>();
+        if (tokens.Count == 0) return result;
+
         var current = new List<SqlToken>();
+        string? pendingOp = null;
         var depth = 0;
 
         for (var i = 0; i < tokens.Count; i++)
@@ -988,12 +970,17 @@ internal static class ProceduralDmlExtractor
             {
                 if (current.Count > 0)
                 {
-                    result.Add(current);
+                    result.Add((current, pendingOp));
                     current = [];
                 }
                 if (t.IsKeyword("UNION") && i + 1 < tokens.Count && tokens[i + 1].IsKeyword("ALL"))
                 {
+                    pendingOp = "UNION ALL";
                     i++;
+                }
+                else
+                {
+                    pendingOp = t.Value.ToUpperInvariant();
                 }
                 continue;
             }
@@ -1003,7 +990,7 @@ internal static class ProceduralDmlExtractor
 
         if (current.Count > 0)
         {
-            result.Add(current);
+            result.Add((current, pendingOp));
         }
 
         return result;
@@ -1085,7 +1072,7 @@ internal static class ProceduralDmlExtractor
             return;
         }
 
-        var implicitByTarget = new Dictionary<string, (string Kind, string Line)>(StringComparer.OrdinalIgnoreCase);
+        var implicitByTarget = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var relGroups = new Dictionary<string, (TableReference Left, TableReference Right, JoinEdgeKind Kind, bool IsPlus, List<JoinColumnPair> Pairs, int Line)>(StringComparer.OrdinalIgnoreCase);
 
         static bool HasOracleOuterPlus(IReadOnlyList<SqlToken> tks, int idx)
@@ -1166,7 +1153,7 @@ internal static class ProceduralDmlExtractor
 
             if (rightPlus)
             {
-                implicitByTarget[rightTbl.FullName] = ("OUTER", $"LEFT JOIN (+) {FormatJoinTarget(rightTbl)}");
+                implicitByTarget[rightTbl.FullName] = $"LEFT JOIN (+) {FormatJoinTarget(rightTbl)}";
                 relLeft = leftTbl;
                 relRight = rightTbl;
                 colLeft = leftCol;
@@ -1176,7 +1163,7 @@ internal static class ProceduralDmlExtractor
             }
             else if (leftPlus)
             {
-                implicitByTarget[leftTbl.FullName] = ("OUTER", $"RIGHT JOIN (+) {FormatJoinTarget(leftTbl)}");
+                implicitByTarget[leftTbl.FullName] = $"RIGHT JOIN (+) {FormatJoinTarget(leftTbl)}";
                 relLeft = rightTbl;
                 relRight = leftTbl;
                 colLeft = rightCol;
@@ -1186,10 +1173,7 @@ internal static class ProceduralDmlExtractor
             }
             else
             {
-                if (!implicitByTarget.ContainsKey(rightTbl.FullName))
-                {
-                    implicitByTarget[rightTbl.FullName] = ("INNER", $"INNER JOIN (WHERE) {FormatJoinTarget(rightTbl)}");
-                }
+                implicitByTarget.TryAdd(rightTbl.FullName, $"INNER JOIN (WHERE) {FormatJoinTarget(rightTbl)}");
                 relLeft = leftTbl;
                 relRight = rightTbl;
                 colLeft = leftCol;
@@ -1216,9 +1200,9 @@ internal static class ProceduralDmlExtractor
 
         foreach (var entry in implicitByTarget.Values)
         {
-            if (!joins.Contains(entry.Line, StringComparer.OrdinalIgnoreCase))
+            if (!joins.Contains(entry, StringComparer.OrdinalIgnoreCase))
             {
-                joins.Add(entry.Line);
+                joins.Add(entry);
             }
         }
 

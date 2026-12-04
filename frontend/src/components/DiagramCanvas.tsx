@@ -51,7 +51,7 @@ const edgeTypes = {
 
 type AnyNodeData = DiagramNodeData | LineageNodeData | JoinNodeData;
 
-export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
+export function DiagramCanvas() {
   const {
     document,
     activeTabId,
@@ -97,15 +97,11 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
   const [layoutSeq, setLayoutSeq] = useState(0);
   const lastFittedKeyRef = useRef<string>('');
   const lastLayoutSeqRef = useRef(0);
-  const lastFitTriggerRef = useRef(fitTrigger);
   const lastFitSeqRef = useRef(fitViewSeq);
   const prevExpandedRef = useRef<string[]>([]);
   const pendingFocusIdRef = useRef<string | null>(null);
 
-  const activeLineage = useMemo(() => {
-    if (!document) return workspaceResult?.globalLineage ?? null;
-    return document.lineage ?? workspaceResult?.globalLineage ?? null;
-  }, [document, workspaceResult]);
+  const activeLineage = document?.lineage ?? workspaceResult?.globalLineage ?? null;
 
   const indirectEdgeCount = useMemo(
     () => activeLineage?.edges.filter((e) => e.edgeKind && e.edgeKind !== 'direct').length ?? 0,
@@ -131,140 +127,106 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
   }, [document, activeTabId, workspaceResult, expandedLinkIds, viewMode, filters, collapsedGroupIds]);
 
   useEffect(() => {
-    let cancelled = false;
+    type LayoutOut = { nodes: Node<AnyNodeData>[]; edges: Edge[] };
+    let task: { promise: Promise<LayoutOut>; fitKey: string; label: string } | null = null;
 
-    if (viewMode === 'lineage') {
-      if (!activeLineage) {
-        setRfNodes([]);
-        setRfEdges([]);
-        return;
-      }
-
-      void layoutLineageGraph(activeLineage, selectedLineageTableId, showIndirectLineage)
-        .then(({ nodes, edges }) => {
-          if (cancelled) return;
-          setRfNodes(nodes as Node<AnyNodeData>[]);
-          setRfEdges(edges);
-          const fitKey = `lineage:${document?.objects[0]?.id ?? 'ws'}:${activeLineage.tables.length}`;
-          if (lastFittedKeyRef.current !== fitKey) {
-            lastFittedKeyRef.current = fitKey;
-            setLayoutSeq((s) => s + 1);
-          }
-        })
-        .catch((err) => {
-          console.error('Lineage ELK layout failed:', err);
-        });
-
-      return () => {
-        cancelled = true;
+    if (viewMode === 'lineage' && activeLineage) {
+      task = {
+        promise: layoutLineageGraph(activeLineage, selectedLineageTableId, showIndirectLineage) as Promise<LayoutOut>,
+        fitKey: `lineage:${document?.objects[0]?.id ?? 'ws'}:${activeLineage.tables.length}`,
+        label: 'Lineage ELK layout',
       };
-    }
-
-    if (viewMode === 'joins') {
+    } else if (viewMode === 'joins') {
       const joinGraph = document?.joinGraph;
-      if (!joinGraph || joinGraph.tables.length === 0 || joinGraph.edges.length === 0) {
-        setRfNodes([]);
-        setRfEdges([]);
-        return;
-      }
-
-      void layoutJoinGraph(joinGraph, selectedJoinTableId, selectedJoinEdge?.id ?? null, {
-        showFilterSubqueries: showFilterJoinSubqueries,
-        selectedBranchId: selectedJoinBranchId,
-        highlightedProjectionCol,
-        onOpenProjectionInspector: (proj) => selectJoinProjection(proj),
-        onSelectProjectionColumn: (proj, col) => {
-          if (col.sourceTable) {
-            const match = joinGraph.tables.find(
-              (t) => t.tableName.toLowerCase() === col.sourceTable!.toLowerCase()
-            );
-            if (match) {
-              selectJoinTable(match.id);
+      if (joinGraph && joinGraph.tables.length > 0 && joinGraph.edges.length > 0) {
+        task = {
+          promise: layoutJoinGraph(joinGraph, selectedJoinTableId, selectedJoinEdge?.id ?? null, {
+            showFilterSubqueries: showFilterJoinSubqueries,
+            selectedBranchId: selectedJoinBranchId,
+            highlightedProjectionCol,
+            onOpenProjectionInspector: (proj) => selectJoinProjection(proj),
+            onSelectProjectionColumn: (proj, col) => {
+              const match = col.sourceTable
+                ? joinGraph.tables.find((t) => t.tableName.toLowerCase() === col.sourceTable!.toLowerCase())
+                : undefined;
+              if (match) {
+                selectJoinTable(match.id);
+              } else {
+                selectJoinProjection(proj);
+              }
               setHighlightedProjectionCol(col.outputName);
               requestJumpToLine(col.line, col.line);
-              return;
+            },
+          }) as Promise<LayoutOut>,
+          fitKey: `joins:${document?.objects[0]?.id ?? 'doc'}:${joinGraph.tables.length}:${joinGraph.edges.length}:${showFilterJoinSubqueries ? 'f1' : 'f0'}:${selectedJoinBranchId ?? 'all'}`,
+          label: 'Joins ELK layout',
+        };
+      }
+    } else if (viewMode === 'execution' && filtered) {
+      const nodeMatchesFocus = (node: FlowNode) => {
+        if (!focusedEntity) return { isFocused: false, isDimmed: false };
+        const matched =
+          focusedEntity.type === 'table'
+            ? node.tables.some((t) => t.tableName.toLowerCase() === focusedEntity.value.toLowerCase())
+            : node.tables.some(
+                (t) => (t.server ?? t.database ?? '').toLowerCase() === focusedEntity.value.toLowerCase()
+              );
+        return { isFocused: matched, isDimmed: !matched };
+      };
+
+      const groupMatchesFocus = (grp: FlowGroup) => {
+        if (!focusedEntity || !document) return { isFocused: false, isDimmed: false };
+        const childIds = new Set<string>([grp.id]);
+        let changed = true;
+        while (changed) {
+          changed = false;
+          for (const g of document.groups) {
+            if (g.parentGroupId && childIds.has(g.parentGroupId) && !childIds.has(g.id)) {
+              childIds.add(g.id);
+              changed = true;
             }
           }
-          selectJoinProjection(proj);
-          setHighlightedProjectionCol(col.outputName);
-          requestJumpToLine(col.line, col.line);
-        },
-      })
-        .then(({ nodes, edges }) => {
-          if (cancelled) return;
-          setRfNodes(nodes as Node<AnyNodeData>[]);
-          setRfEdges(edges);
-          const fitKey = `joins:${document?.objects[0]?.id ?? 'doc'}:${joinGraph.tables.length}:${joinGraph.edges.length}:${showFilterJoinSubqueries ? 'f1' : 'f0'}:${selectedJoinBranchId ?? 'all'}`;
-          if (lastFittedKeyRef.current !== fitKey) {
-            lastFittedKeyRef.current = fitKey;
-            setLayoutSeq((s) => s + 1);
-          }
-        })
-        .catch((err) => {
-          console.error('Joins ELK layout failed:', err);
-        });
+        }
+        const hasMatch = document.nodes.some(
+          (n) => n.parentGroupId && childIds.has(n.parentGroupId) && nodeMatchesFocus(n).isFocused
+        );
+        return { isFocused: hasMatch, isDimmed: !hasMatch };
+      };
 
-      return () => {
-        cancelled = true;
+      task = {
+        promise: layoutFilteredGraph(
+          filtered,
+          collapsedGroupIds,
+          nodeMatchesFocus,
+          groupMatchesFocus,
+          linksByNodeId,
+          flowLayoutMode
+        ) as Promise<LayoutOut>,
+        fitKey: `exec:${document?.objects[0]?.id ?? 'doc'}:${document?.metrics.nodeCount ?? 0}:${expandedLinkIds.join(',')}:layout:${flowLayoutMode}`,
+        label: 'ELK layout',
       };
     }
 
-    if (!filtered) {
+    if (!task) {
       setRfNodes([]);
       setRfEdges([]);
       return;
     }
 
-    const nodeMatchesFocus = (node: FlowNode) => {
-      if (!focusedEntity) return { isFocused: false, isDimmed: false };
-      const matched =
-        focusedEntity.type === 'table'
-          ? node.tables.some((t) => t.tableName.toLowerCase() === focusedEntity.value.toLowerCase())
-          : node.tables.some(
-              (t) => (t.server ?? t.database ?? '').toLowerCase() === focusedEntity.value.toLowerCase()
-            );
-      return { isFocused: matched, isDimmed: !matched };
-    };
-
-    const groupMatchesFocus = (grp: FlowGroup) => {
-      if (!focusedEntity || !document) return { isFocused: false, isDimmed: false };
-      const childIds = new Set<string>([grp.id]);
-      let changed = true;
-      while (changed) {
-        changed = false;
-        for (const g of document.groups) {
-          if (g.parentGroupId && childIds.has(g.parentGroupId) && !childIds.has(g.id)) {
-            childIds.add(g.id);
-            changed = true;
-          }
-        }
-      }
-      const hasMatch = document.nodes.some(
-        (n) => n.parentGroupId && childIds.has(n.parentGroupId) && nodeMatchesFocus(n).isFocused
-      );
-      return { isFocused: hasMatch, isDimmed: !hasMatch };
-    };
-
-    void layoutFilteredGraph(
-      filtered,
-      collapsedGroupIds,
-      nodeMatchesFocus,
-      groupMatchesFocus,
-      linksByNodeId,
-      flowLayoutMode
-    )
+    let cancelled = false;
+    const { promise, fitKey, label } = task;
+    void promise
       .then(({ nodes, edges }) => {
         if (cancelled) return;
-        setRfNodes(nodes as Node<AnyNodeData>[]);
+        setRfNodes(nodes);
         setRfEdges(edges);
-        const fitKey = `exec:${document?.objects[0]?.id ?? 'doc'}:${document?.metrics.nodeCount ?? 0}:${expandedLinkIds.join(',')}:layout:${flowLayoutMode}`;
         if (lastFittedKeyRef.current !== fitKey) {
           lastFittedKeyRef.current = fitKey;
           setLayoutSeq((s) => s + 1);
         }
       })
       .catch((err) => {
-        console.error('ELK layout failed:', err);
+        console.error(`${label} failed:`, err);
       });
 
     return () => {
@@ -313,7 +275,6 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
       if (rfNodes.some((n) => n.id === targetId)) {
         pendingFocusIdRef.current = null;
         lastLayoutSeqRef.current = layoutSeq;
-        lastFitTriggerRef.current = fitTrigger;
         lastFitSeqRef.current = fitViewSeq;
         const raf = requestAnimationFrame(() => {
           void fitView({ nodes: [{ id: targetId }], padding: 0.35, duration: 200 });
@@ -324,10 +285,8 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     }
 
     const layoutChanged = lastLayoutSeqRef.current !== layoutSeq;
-    const triggerChanged =
-      lastFitTriggerRef.current !== fitTrigger || lastFitSeqRef.current !== fitViewSeq;
+    const triggerChanged = lastFitSeqRef.current !== fitViewSeq;
     lastLayoutSeqRef.current = layoutSeq;
-    lastFitTriggerRef.current = fitTrigger;
     lastFitSeqRef.current = fitViewSeq;
     if (!layoutChanged && !triggerChanged) return;
 
@@ -335,7 +294,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
       void fitView({ padding: 0.2, duration: 150 });
     });
     return () => cancelAnimationFrame(raf);
-  }, [layoutSeq, fitTrigger, fitViewSeq, fitView, rfNodes, viewMode]);
+  }, [layoutSeq, fitViewSeq, fitView, rfNodes, viewMode]);
 
   return (
     <div className="h-full w-full flex flex-col relative bg-slate-950">
@@ -398,8 +357,6 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
           }
         }}
         onPaneClick={() => {
-          selectNode(null, false);
-          selectLineageTable(null);
           selectJoinTable(null);
         }}
         minZoom={0.04}
@@ -440,75 +397,50 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
         <Panel position="top-right">
           {viewMode === 'execution' ? (
             <div className="px-2.5 py-1 rounded-md bg-slate-900/90 border border-slate-800 text-[11px] text-slate-300 flex items-center gap-3 shadow">
-              <span className="flex items-center gap-1">
-                <span className="w-2 h-2 rounded-full bg-emerald-400" /> INSERT
-              </span>
-              <span className="flex items-center gap-1">
-                <span className="w-2 h-2 rounded-full bg-sky-400" /> UPDATE
-              </span>
-              <span className="flex items-center gap-1">
-                <span className="w-2 h-2 rounded-full bg-rose-400" /> DELETE
-              </span>
-              <span className="flex items-center gap-1">
-                <span className="w-2 h-2 rounded-full bg-amber-400" /> IF/WHILE
-              </span>
-              <span className="flex items-center gap-1">
-                <span className="w-2 h-2 rounded-full bg-violet-400" /> EXEC
-              </span>
+              {(
+                [
+                  ['bg-emerald-400', 'INSERT'],
+                  ['bg-sky-400', 'UPDATE'],
+                  ['bg-rose-400', 'DELETE'],
+                  ['bg-amber-400', 'IF/WHILE'],
+                  ['bg-violet-400', 'EXEC'],
+                ] as const
+              ).map(([dot, label]) => (
+                <span key={label} className="flex items-center gap-1">
+                  <span className={`w-2 h-2 rounded-full ${dot}`} /> {label}
+                </span>
+              ))}
               <span className="w-px h-3.5 bg-slate-700" />
               <div
                 className="flex items-center rounded bg-slate-950 border border-slate-700 p-0.5 gap-0.5 text-[10px]"
                 role="group"
                 aria-label="Execution Flow layout mode"
               >
-                <button
-                  type="button"
-                  data-testid="flow-layout-vertical"
-                  aria-pressed={flowLayoutMode === 'vertical'}
-                  onClick={() => setFlowLayoutMode('vertical')}
-                  title="Vertical Top-to-Bottom layout"
-                  className={[
-                    'flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer transition-colors',
-                    flowLayoutMode === 'vertical'
-                      ? 'bg-cyan-500/25 text-cyan-200 font-semibold'
-                      : 'text-slate-400 hover:text-slate-200',
-                  ].join(' ')}
-                >
-                  <ArrowDown className="w-3 h-3" />
-                  Vertical
-                </button>
-                <button
-                  type="button"
-                  data-testid="flow-layout-compact"
-                  aria-pressed={flowLayoutMode === 'compact'}
-                  onClick={() => setFlowLayoutMode('compact')}
-                  title="Compact Multi-Column Snake Grid layout"
-                  className={[
-                    'flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer transition-colors',
-                    flowLayoutMode === 'compact'
-                      ? 'bg-cyan-500/25 text-cyan-200 font-semibold'
-                      : 'text-slate-400 hover:text-slate-200',
-                  ].join(' ')}
-                >
-                  <LayoutGrid className="w-3 h-3" />
-                  Compact
-                </button>
-                <button
-                  type="button"
-                  data-testid="flow-layout-horizontal"
-                  aria-pressed={flowLayoutMode === 'horizontal'}
-                  onClick={() => setFlowLayoutMode('horizontal')}
-                  title="Horizontal Left-to-Right layout"
-                  className={[
-                    'flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer transition-colors',
-                    flowLayoutMode === 'horizontal'
-                      ? 'bg-cyan-500/25 text-cyan-200 font-semibold'
-                      : 'text-slate-400 hover:text-slate-200',
-                  ].join(' ')}
-                >
-                  <ArrowRight className="w-3 h-3" />
-                  Horizontal
-                </button>
+                {(
+                  [
+                    ['vertical', 'Vertical', 'Vertical Top-to-Bottom layout', ArrowDown],
+                    ['compact', 'Compact', 'Compact Multi-Column Snake Grid layout', LayoutGrid],
+                    ['horizontal', 'Horizontal', 'Horizontal Left-to-Right layout', ArrowRight],
+                  ] as const
+                ).map(([mode, label, title, Icon]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    data-testid={`flow-layout-${mode}`}
+                    aria-pressed={flowLayoutMode === mode}
+                    onClick={() => setFlowLayoutMode(mode)}
+                    title={title}
+                    className={[
+                      'flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer transition-colors',
+                      flowLayoutMode === mode
+                        ? 'bg-cyan-500/25 text-cyan-200 font-semibold'
+                        : 'text-slate-400 hover:text-slate-200',
+                    ].join(' ')}
+                  >
+                    <Icon className="w-3 h-3" />
+                    {label}
+                  </button>
+                ))}
               </div>
             </div>
           ) : viewMode === 'lineage' ? (
@@ -566,16 +498,14 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
                   selectedJoinProjection?.viewName === proj.viewName &&
                   selectedJoinProjection?.startLine === proj.startLine;
                 const projOp = proj?.operationKind;
+                const projPrefix = ({
+                  insert: 'INSERT',
+                  update: 'UPDATE SET',
+                  delete: 'DELETE',
+                  merge: 'MERGE',
+                } as Record<string, string>)[projOp ?? ''] ?? 'SELECT';
                 const projBtnLabel = proj
-                  ? projOp === 'insert'
-                    ? `INSERT: ${proj.targetTableName ?? proj.viewName} (${proj.columns.length} cols)`
-                    : projOp === 'update'
-                      ? `UPDATE SET: ${proj.targetTableName ?? proj.viewName} (${proj.columns.length} cols)`
-                      : projOp === 'delete'
-                        ? `DELETE: ${proj.targetTableName ?? proj.viewName}`
-                        : projOp === 'merge'
-                          ? `MERGE: ${proj.targetTableName ?? proj.viewName}`
-                          : `SELECT: ${proj.viewName} (${proj.columns.length} cols)`
+                  ? `${projPrefix}: ${proj.operationKind && proj.operationKind !== 'view' && proj.operationKind !== 'select' ? (proj.targetTableName ?? proj.viewName) : proj.viewName}${projOp === 'delete' || projOp === 'merge' ? '' : ` (${proj.columns.length} cols)`}`
                   : '';
                 return (
                   <>

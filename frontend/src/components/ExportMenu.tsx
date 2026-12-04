@@ -1,10 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { useReactFlow } from '@xyflow/react';
 import {
-  Check,
   ChevronDown,
   Code2,
-  Copy,
   Download,
   FileImage,
   FileJson,
@@ -22,6 +20,8 @@ import {
   serializeWorkspaceJson,
 } from '../export/diagramExporter';
 import { useDiagramStore } from '../store/useDiagramStore';
+import { useDismiss } from '../hooks/useDismiss';
+import { CopyButton } from './CopyButton';
 
 export function ExportMenu() {
   const { getNodes, getEdges, getNodesBounds } = useReactFlow();
@@ -42,27 +42,10 @@ export function ExportMenu() {
   const [exportingFormat, setExportingFormat] = useState<'png' | 'svg' | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [previewMode, setPreviewMode] = useState<'mermaid' | 'markdown' | null>(null);
-  const [copied, setCopied] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const handleMouseDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
-    };
-    window.addEventListener('mousedown', handleMouseDown);
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('mousedown', handleMouseDown);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [open]);
+  useDismiss(open, menuRef, () => setOpen(false));
 
   const activeTab = tabs.find((t) => t.fileId === activeTabId) ?? tabs[0];
   const fileBase = (document?.objects[0]?.name ?? activeTab?.fileName ?? 'smartdiagram').replace(
@@ -112,16 +95,6 @@ export function ExportMenu() {
       setExportError(err instanceof Error ? err.message : 'Export failed.');
     } finally {
       setExportingFormat(null);
-    }
-  };
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(previewText);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Ignore clipboard failures in restricted environments
     }
   };
 
@@ -326,14 +299,11 @@ export function ExportMenu() {
             </pre>
 
             <div className="px-4 py-2.5 border-t border-slate-800 flex items-center justify-end gap-2 bg-slate-900">
-              <button
-                type="button"
-                onClick={() => void handleCopy()}
+              <CopyButton
+                text={previewText}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs border border-slate-700 cursor-pointer"
-              >
-                {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                {copied ? 'Copied' : 'Copy'}
-              </button>
+                iconClassName="w-3.5 h-3.5"
+              />
               <button
                 type="button"
                 onClick={() =>

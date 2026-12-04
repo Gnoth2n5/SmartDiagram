@@ -6,5 +6,5 @@ public interface ISqlParser
 {
     string Dialect { get; }
     string DisplayName { get; }
-    FlowGraphDocument Parse(string sql, ParseOptions? options = null);
+    FlowGraphDocument Parse(string sql);
 }

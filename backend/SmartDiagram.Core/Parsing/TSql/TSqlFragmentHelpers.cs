@@ -21,17 +21,8 @@ internal static partial class TSqlFragmentHelpers
 
         var startLine = Math.Max(1, fragment.StartLine);
         var startCol = Math.Max(1, fragment.StartColumn);
-        var endLine = startLine;
-        var lastNewlineIdx = -1;
-
-        for (var i = 0; i < snippet.Length; i++)
-        {
-            if (snippet[i] == '\n')
-            {
-                endLine++;
-                lastNewlineIdx = i;
-            }
-        }
+        var endLine = startLine + snippet.Count('\n');
+        var lastNewlineIdx = snippet.LastIndexOf('\n');
 
         var endCol = lastNewlineIdx >= 0
             ? snippet.Length - lastNewlineIdx

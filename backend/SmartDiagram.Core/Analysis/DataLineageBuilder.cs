@@ -143,16 +143,18 @@ public static partial class DataLineageBuilder
             return entry;
         }
 
+        private static string EdgeKey(string sourceTableId, string targetTableId, TableOperation operation, LineageEdgeKind edgeKind) =>
+            edgeKind == LineageEdgeKind.Direct
+                ? $"{sourceTableId}->{targetTableId}:{operation}"
+                : $"{sourceTableId}->{targetTableId}:{operation}:{edgeKind}";
+
         public MutableEdge GetOrAddEdge(
             string sourceTableId,
             string targetTableId,
             TableOperation operation,
             LineageEdgeKind edgeKind)
         {
-            var key = edgeKind == LineageEdgeKind.Direct
-                ? $"{sourceTableId}->{targetTableId}:{operation}"
-                : $"{sourceTableId}->{targetTableId}:{operation}:{edgeKind}";
-
+            var key = EdgeKey(sourceTableId, targetTableId, operation, edgeKind);
             if (!Edges.TryGetValue(key, out var edge))
             {
                 edge = new MutableEdge($"le_{++_edgeSeq}", sourceTableId, targetTableId, operation, edgeKind);
@@ -161,13 +163,8 @@ public static partial class DataLineageBuilder
             return edge;
         }
 
-        public bool HasEdge(string sourceTableId, string targetTableId, TableOperation operation, LineageEdgeKind edgeKind)
-        {
-            var key = edgeKind == LineageEdgeKind.Direct
-                ? $"{sourceTableId}->{targetTableId}:{operation}"
-                : $"{sourceTableId}->{targetTableId}:{operation}:{edgeKind}";
-            return Edges.ContainsKey(key);
-        }
+        public bool HasEdge(string sourceTableId, string targetTableId, TableOperation operation, LineageEdgeKind edgeKind) =>
+            Edges.ContainsKey(EdgeKey(sourceTableId, targetTableId, operation, edgeKind));
     }
 
     private static readonly HashSet<string> NonVariableWords = new(StringComparer.OrdinalIgnoreCase)
@@ -363,32 +360,33 @@ public static partial class DataLineageBuilder
                 continue;
             }
 
-            // 1. VariableData: DML directly references a tracked variable in SET/VALUES/WHERE
-            foreach (var (varName, srcInfo) in varSources)
+            void AddIndirectEdges(string text, LineageEdgeKind kind, string? extraNodeId)
             {
-                if (!ContainsVariable(node.SqlSnippet, varName))
+                foreach (var (varName, srcInfo) in varSources)
                 {
-                    continue;
-                }
-
-                foreach (var srcId in srcInfo.TableIds)
-                {
-                    if (string.Equals(srcId, targetEntry.Id, StringComparison.Ordinal))
+                    if (!ContainsVariable(text, varName)) continue;
+                    foreach (var srcId in srcInfo.TableIds)
                     {
-                        continue;
-                    }
-                    if (acc.HasEdge(srcId, targetEntry.Id, targetOp, LineageEdgeKind.Direct))
-                    {
-                        continue;
-                    }
+                        if (string.Equals(srcId, targetEntry.Id, StringComparison.Ordinal)) continue;
+                        if (acc.HasEdge(srcId, targetEntry.Id, targetOp, LineageEdgeKind.Direct)) continue;
+                        if (kind == LineageEdgeKind.ConditionGuard &&
+                            acc.HasEdge(srcId, targetEntry.Id, targetOp, LineageEdgeKind.VariableData))
+                        {
+                            continue;
+                        }
 
-                    var edge = acc.GetOrAddEdge(srcId, targetEntry.Id, targetOp, LineageEdgeKind.VariableData);
-                    edge.ViaVariables.Add(varName);
-                    edge.AddSourceNodeId(srcInfo.SourceNodeId);
-                    edge.AddSourceNodeId(node.Id);
-                    edge.LineNumbers.Add(node.Span.StartLine);
+                        var edge = acc.GetOrAddEdge(srcId, targetEntry.Id, targetOp, kind);
+                        edge.ViaVariables.Add(varName);
+                        edge.AddSourceNodeId(srcInfo.SourceNodeId);
+                        if (extraNodeId is not null) edge.AddSourceNodeId(extraNodeId);
+                        edge.AddSourceNodeId(node.Id);
+                        edge.LineNumbers.Add(node.Span.StartLine);
+                    }
                 }
             }
+
+            // 1. VariableData: DML directly references a tracked variable in SET/VALUES/WHERE
+            AddIndirectEdges(node.SqlSnippet, LineageEdgeKind.VariableData, null);
 
             // 2. ConditionGuard: DML is guarded by ancestor IF/WHILE condition referencing tracked variable(s)
             if (!string.IsNullOrEmpty(node.ParentGroupId))
@@ -402,37 +400,9 @@ public static partial class DataLineageBuilder
                         foreach (var condNode in condNodes)
                         {
                             var condText = condNode.Details?.ConditionSummary ?? condNode.SqlSnippet;
-                            if (string.IsNullOrWhiteSpace(condText))
+                            if (!string.IsNullOrWhiteSpace(condText))
                             {
-                                continue;
-                            }
-
-                            foreach (var (varName, srcInfo) in varSources)
-                            {
-                                if (!ContainsVariable(condText, varName))
-                                {
-                                    continue;
-                                }
-
-                                foreach (var srcId in srcInfo.TableIds)
-                                {
-                                    if (string.Equals(srcId, targetEntry.Id, StringComparison.Ordinal))
-                                    {
-                                        continue;
-                                    }
-                                    if (acc.HasEdge(srcId, targetEntry.Id, targetOp, LineageEdgeKind.Direct) ||
-                                        acc.HasEdge(srcId, targetEntry.Id, targetOp, LineageEdgeKind.VariableData))
-                                    {
-                                        continue;
-                                    }
-
-                                    var edge = acc.GetOrAddEdge(srcId, targetEntry.Id, targetOp, LineageEdgeKind.ConditionGuard);
-                                    edge.ViaVariables.Add(varName);
-                                    edge.AddSourceNodeId(srcInfo.SourceNodeId);
-                                    edge.AddSourceNodeId(condNode.Id);
-                                    edge.AddSourceNodeId(node.Id);
-                                    edge.LineNumbers.Add(node.Span.StartLine);
-                                }
+                                AddIndirectEdges(condText, LineageEdgeKind.ConditionGuard, condNode.Id);
                             }
                         }
                     }

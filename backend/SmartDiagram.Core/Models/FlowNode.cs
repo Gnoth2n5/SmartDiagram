@@ -36,8 +36,8 @@ public sealed record NodeDetails(
     bool IsDynamicSql,
     string? TriggerTable,
     IReadOnlyList<string>? TriggerEvents,
-    IReadOnlyList<ExtractedJoinRelation>? JoinRelations = null,
-    IReadOnlyList<SelectedColumnInfo>? SelectedColumns = null,
+    [property: JsonIgnore] IReadOnlyList<ExtractedJoinRelation>? JoinRelations = null,
+    [property: JsonIgnore] IReadOnlyList<SelectedColumnInfo>? SelectedColumns = null,
     [property: JsonIgnore] IReadOnlyDictionary<string, List<string>>? TableSelectedColumns = null,
     [property: JsonIgnore] string? BranchId = null,
     [property: JsonIgnore] string? BranchLabel = null
@@ -54,6 +54,5 @@ public sealed record FlowNode(
     string SqlSnippet,
     string? LeadingComment,
     NodeDetails? Details,
-    SourceSpan Span,
-    bool IsNoise
+    SourceSpan Span
 );

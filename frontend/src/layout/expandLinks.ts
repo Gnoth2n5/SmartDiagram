@@ -1,11 +1,19 @@
 import type {
   CrossObjectLink,
+  CrossObjectLinkKind,
   FlowEdge,
   FlowGraphDocument,
   FlowGroup,
+  FlowGroupKind,
   FlowNode,
   WorkspaceParseResult,
 } from '../types/flowGraph';
+
+const LINK_GROUP_META: Record<CrossObjectLinkKind, [FlowGroupKind, string]> = {
+  execCall: ['expandedExec', 'EXEC'],
+  viewRef: ['expandedView', 'VIEW'],
+  triggerFire: ['expandedTrigger', 'TRIGGER'],
+};
 
 export function expandCrossObjectLinks(
   doc: FlowGraphDocument,
@@ -33,15 +41,7 @@ export function expandCrossObjectLinks(
   );
 
   for (const link of activeLinks) {
-    expandSingleLink(
-      link,
-      workspace,
-      nodes,
-      edges,
-      groups,
-      visitedObjects,
-      1
-    );
+    expandSingleLink(link, workspace, nodes, edges, groups, visitedObjects);
   }
 
   return {
@@ -58,11 +58,8 @@ function expandSingleLink(
   nodes: FlowNode[],
   edges: FlowEdge[],
   groups: FlowGroup[],
-  visitedObjects: Set<string>,
-  currentDepth: number
+  visitedObjects: Set<string>
 ): void {
-  if (currentDepth > 3) return;
-
   const visitKey = `${link.targetFileId}:${link.targetObjectId}`;
   if (visitedObjects.has(visitKey)) {
     return;
@@ -99,23 +96,12 @@ function expandSingleLink(
   }
 
   const expGroupId = `${prefix}root`;
-  const groupKind =
-    link.kind === 'execCall'
-      ? 'expandedExec'
-      : link.kind === 'viewRef'
-        ? 'expandedView'
-        : 'expandedTrigger';
-  const groupTitle =
-    link.kind === 'execCall'
-      ? `EXEC ${link.targetObjectName}`
-      : link.kind === 'viewRef'
-        ? `VIEW ${link.targetObjectName}`
-        : `TRIGGER ${link.targetObjectName}`;
+  const [groupKind, titlePrefix] = LINK_GROUP_META[link.kind];
 
   groups.push({
     id: expGroupId,
     kind: groupKind,
-    title: groupTitle,
+    title: `${titlePrefix} ${link.targetObjectName}`,
     subtitle: targetFile.fileName,
     parentGroupId: sourceNode.parentGroupId,
     span: targetObj.span,

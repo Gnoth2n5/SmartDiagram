@@ -60,8 +60,7 @@ app.MapPost("/api/parse", (ParseRequest request, SqlParserRegistry registry) =>
         return Results.BadRequest(new { error = $"Unsupported SQL dialect '{request.Dialect}'." });
     }
 
-    var options = new ParseOptions(request.IncludeCommentedBlocks ?? true);
-    var doc = parser.Parse(request.Sql ?? string.Empty, options);
+    var doc = parser.Parse(request.Sql ?? string.Empty);
     return Results.Ok(doc);
 });
 
@@ -76,7 +75,7 @@ app.MapPost("/api/workspace/parse", (WorkspaceParseRequest request, SqlParserReg
             return Results.BadRequest(new { error = $"Unsupported SQL dialect '{file.Dialect}' in file '{file.FileName}'." });
         }
 
-        var doc = parser.Parse(file.Sql ?? string.Empty, new ParseOptions(IncludeCommentedBlocks: true));
+        var doc = parser.Parse(file.Sql ?? string.Empty);
         fileResults.Add(new WorkspaceFileResult(file.FileId, file.FileName, parser.Dialect, doc));
     }
 
@@ -89,7 +88,7 @@ app.MapFallbackToFile("index.html");
 
 app.Run();
 
-public sealed record ParseRequest(string? Sql, string? Dialect = "tsql", bool? IncludeCommentedBlocks = true);
+public sealed record ParseRequest(string? Sql, string? Dialect = "tsql");
 
 public sealed record DetectDialectRequest(string? Sql);
 
