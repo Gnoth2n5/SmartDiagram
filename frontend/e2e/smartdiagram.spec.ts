@@ -1229,5 +1229,31 @@ where asn is not null`;
       path: path.join(SCREENSHOTS_DIR, '21-pgsql-cte-joins.png'),
       fullPage: false,
     });
+
+    // Switch back to All CTEs -> verify grouped CTE containers + per-CTE CTE OUTPUT cards + Final SELECT card
+    await branchSelect.selectOption('');
+    await page.waitForTimeout(500);
+
+    await expect(page.locator('[data-testid="join-cte-group"]')).toHaveCount(3);
+    await expect(page.locator('[data-testid="join-cte-group"][data-cte-name="inner_data"]')).toBeVisible();
+    await expect(page.locator('[data-testid="join-cte-group"][data-cte-name="pack_by_dim"]')).toBeVisible();
+    await expect(page.locator('[data-testid="join-cte-group"][data-cte-name="rawdata"]')).toBeVisible();
+    await expect(page.locator('[data-testid="join-view-output"][data-operation-kind="cte"]')).toHaveCount(3);
+    await expect(page.locator('[data-testid="join-view-output"][data-operation-kind="select"]')).toContainText('Final SELECT');
+    await expect(page.getByTestId('btn-view-projection')).toContainText('SELECT: Final SELECT');
+
+    await page.getByTestId('btn-fit-view').click();
+    await page.waitForTimeout(400);
+
+    await page.screenshot({
+      path: path.join(SCREENSHOTS_DIR, '21-pgsql-cte-joins-all.png'),
+      fullPage: false,
+    });
+
+    // Clicking Focus inside a CTE group header filters straight into that CTE
+    await page.locator('[data-testid="join-cte-group"][data-cte-name="rawdata"] [data-testid="btn-focus-cte-group"]').click();
+    await page.waitForTimeout(400);
+    await expect(page.locator('[data-testid="join-cte-group"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="join-table"][data-table-name="main_data"]')).toBeVisible();
   });
 });

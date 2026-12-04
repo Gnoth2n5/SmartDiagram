@@ -77,6 +77,7 @@ public static class JoinGraphBuilder
         var dmlProjections = new List<ViewProjectionSummary>();
         var cteProjections = new List<ViewProjectionSummary>();
         var fallbackSelectProjections = new List<ViewProjectionSummary>();
+        FlowNode? finalSelectNode = null;
         var tblSeq = 0;
         var edgeSeq = 0;
 
@@ -242,6 +243,14 @@ public static class JoinGraphBuilder
                 }
             }
 
+            if (node.Kind == FlowNodeKind.Select &&
+                node.TargetTable is null &&
+                string.Equals(node.Details?.BranchId, "final_select", StringComparison.Ordinal) &&
+                node.Details?.SelectedColumns is { Count: > 0 })
+            {
+                finalSelectNode = node;
+            }
+
             if (isStandaloneCteNode &&
                 node.Details?.JoinRelations is { Count: > 0 } &&
                 node.Details?.SelectedColumns is { Count: > 0 } cteCols)
@@ -306,6 +315,24 @@ public static class JoinGraphBuilder
         }
 
         var tableByName = tables.Values.ToLookup(t => t.TableName, StringComparer.OrdinalIgnoreCase);
+
+        if (viewProjectionsByView.Count == 0 && dmlProjections.Count == 0 && cteProjections.Count > 0 && finalSelectNode is not null)
+        {
+            var singleSrc = finalSelectNode.Tables.FirstOrDefault(t => t.IsCte)?.TableName
+                ?? finalSelectNode.Tables.FirstOrDefault()?.TableName;
+            var finalCols = singleSrc is not null
+                ? finalSelectNode.Details!.SelectedColumns!
+                    .Select(c => c.SourceTable is null ? c with { SourceTable = singleSrc, SourceColumn = c.SourceColumn ?? c.OutputName } : c)
+                    .ToList()
+                : finalSelectNode.Details!.SelectedColumns!;
+            cteProjections.Add(new ViewProjectionSummary(
+                "Final SELECT",
+                finalCols,
+                finalSelectNode.Span.StartLine,
+                OperationKind: "select",
+                BranchId: "final_select",
+                TargetTableName: singleSrc));
+        }
 
         var projections = viewProjectionsByView.Count > 0
             ? viewProjectionsByView.Values.ToList()

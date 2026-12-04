@@ -32,6 +32,7 @@ import { LineageClusterNode } from './nodes/LineageClusterNode';
 import { LineageTableNode } from './nodes/LineageTableNode';
 import { JoinTableNode } from './nodes/JoinTableNode';
 import { JoinViewOutputNode } from './nodes/JoinViewOutputNode';
+import { JoinCteGroupNode } from './nodes/JoinCteGroupNode';
 import { ElkRoutedEdge } from './edges/ElkRoutedEdge';
 
 const nodeTypes = {
@@ -43,6 +44,7 @@ const nodeTypes = {
   lineageTable: LineageTableNode,
   joinTable: JoinTableNode,
   joinViewOutput: JoinViewOutputNode,
+  joinCteGroup: JoinCteGroupNode,
 };
 
 const edgeTypes = {
@@ -144,6 +146,9 @@ export function DiagramCanvas() {
             showFilterSubqueries: showFilterJoinSubqueries,
             selectedBranchId: selectedJoinBranchId,
             highlightedProjectionCol,
+            flowNodes: document?.nodes,
+            flowEdges: document?.edges,
+            onFocusBranch: (branchId) => setSelectedJoinBranchId(branchId),
             onOpenProjectionInspector: (proj) => selectJoinProjection(proj),
             onSelectProjectionColumn: (proj, col) => {
               const match = col.sourceTable
@@ -339,7 +344,9 @@ export function DiagramCanvas() {
           } else if (data.itemType === 'lineageCluster') {
             selectLineageTable(null);
           } else if (data.itemType === 'joinTable') {
-            selectJoinTable(node.id);
+            selectJoinTable(data.table.id);
+          } else if (data.itemType === 'joinCteGroup') {
+            selectJoinTable(null);
           } else if (data.itemType === 'joinViewOutput') {
             selectJoinProjection(data.projection);
           } else if (data.itemType === 'group') {
@@ -376,6 +383,7 @@ export function DiagramCanvas() {
             if (d.itemType === 'lineageTable') return '#0ea5e9';
             if (d.itemType === 'joinTable') return d.table.isFilterOnly ? '#c084fc' : '#f59e0b';
             if (d.itemType === 'joinViewOutput') return '#22d3ee';
+            if (d.itemType === 'joinCteGroup') return '#4c1d95';
             if (d.itemType === 'group') return '#1e293b';
             switch (d.flowNode.kind) {
               case 'insert':
@@ -487,14 +495,16 @@ export function DiagramCanvas() {
                   ? jg.projections?.find((p) => p.branchId === selectedJoinBranchId) ??
                     jg.projections?.find((p) => !p.branchId) ??
                     null
-                  : jg.projections &&
-                      jg.projections.length > 0 &&
-                      (jg.projections.length === 1 ||
-                        !jg.projections[0].operationKind ||
-                        jg.projections[0].operationKind === 'view' ||
-                        jg.projections[0].operationKind === 'select')
-                    ? jg.projections[0]
-                    : null;
+                  : hasCteBranches
+                    ? jg.projections?.find((p) => p.branchId === 'final_select') ?? null
+                    : jg.projections &&
+                        jg.projections.length > 0 &&
+                        (jg.projections.length === 1 ||
+                          !jg.projections[0].operationKind ||
+                          jg.projections[0].operationKind === 'view' ||
+                          jg.projections[0].operationKind === 'select')
+                      ? jg.projections[0]
+                      : null;
                 const activeProj =
                   proj &&
                   selectedJoinProjection?.viewName === proj.viewName &&

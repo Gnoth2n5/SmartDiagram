@@ -216,11 +216,12 @@ public class CtePipelineTests
             p.LeftColumn.Equals("seq", StringComparison.OrdinalIgnoreCase) &&
             p.RightColumn.Equals("parentseq", StringComparison.OrdinalIgnoreCase));
 
-        // rawdata: joins 5 CTEs with IsCte = true and has CTE projection
+        // rawdata: joins 5 CTEs with IsCte = true and has CTE projection + Final SELECT output projection
         var rawEdges = jg.Edges.Where(e => e.BranchIds?.Contains("cte_rawdata") == true).ToList();
         Assert.Equal(4, rawEdges.Count);
         Assert.Contains(jg.Tables, t => t.IsCte && t.TableName == "pack_info");
         Assert.Contains(jg.Projections!, p => p.OperationKind == "cte" && p.BranchId == "cte_rawdata" && p.Columns.Count >= 6);
+        Assert.Contains(jg.Projections!, p => p.BranchId == "final_select" && p.OperationKind == "select" && p.ViewName == "Final SELECT" && p.TargetTableName == "rawdata");
     }
 
     [Fact]

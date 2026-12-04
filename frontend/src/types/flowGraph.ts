@@ -68,6 +68,8 @@ export interface NodeDetails {
   isDynamicSql: boolean;
   triggerTable: string | null;
   triggerEvents: string[] | null;
+  branchId?: string | null;
+  branchLabel?: string | null;
 }
 
 export interface FlowNode {
@@ -314,6 +316,8 @@ export interface CrossObjectLink {
   targetObjectName: string;
   triggerTable: string | null;
   triggerEvents: string[] | null;
+  branchId?: string | null;
+  branchLabel?: string | null;
 }
 
 export interface WorkspaceFileResult {
