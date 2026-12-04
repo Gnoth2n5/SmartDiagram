@@ -34,11 +34,12 @@ function buildOrthogonalPoints(
 
   if (bends.length >= 2) {
     const first = bends[0];
+    const leadX = Math.max(sourceX + 14, first.x);
     if (Math.abs(first.x - bends[1].x) < 2) {
-      raw.push({ x: first.x, y: sourceY });
+      raw.push({ x: leadX, y: sourceY });
     } else {
-      raw.push({ x: first.x, y: sourceY });
-      raw.push({ ...first });
+      raw.push({ x: leadX, y: sourceY });
+      raw.push({ x: leadX, y: first.y });
     }
 
     for (let i = 1; i < bends.length - 1; i++) {
@@ -47,15 +48,17 @@ function buildOrthogonalPoints(
 
     const last = bends[bends.length - 1];
     const prev = bends[bends.length - 2];
+    const trailX = Math.min(targetX - 14, last.x);
     if (Math.abs(last.x - prev.x) < 2) {
-      raw.push({ x: last.x, y: targetY });
+      raw.push({ x: trailX, y: targetY });
     } else {
-      raw.push({ ...last });
-      raw.push({ x: last.x, y: targetY });
+      raw.push({ x: trailX, y: last.y });
+      raw.push({ x: trailX, y: targetY });
     }
   } else if (bends.length === 1) {
-    raw.push({ x: bends[0].x, y: sourceY });
-    raw.push({ x: bends[0].x, y: targetY });
+    const turnX = Math.max(sourceX + 14, Math.min(targetX - 14, bends[0].x));
+    raw.push({ x: turnX, y: sourceY });
+    raw.push({ x: turnX, y: targetY });
   }
 
   raw.push({ x: targetX, y: targetY });

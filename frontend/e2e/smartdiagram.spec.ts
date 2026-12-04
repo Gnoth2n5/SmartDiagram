@@ -1044,6 +1044,24 @@ END;`;
     await expect(page.locator('[data-testid="join-table"][data-table-name="A"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="join-table"][data-table-name="co_employees"] [data-testid="join-dml-badge"]')).toContainText('UPD TARGET');
     await expect(page.locator('[data-testid="join-view-output"][data-operation-kind="update"]')).toBeVisible();
+    expect(await page.locator('[data-testid="join-view-output"] [data-handleid^="proj-in-"]').count()).toBeGreaterThanOrEqual(2);
+
+    // Verify rendered edge labels do not overlap one another
+    const hasLabelOverlap = await page.evaluate(() => {
+      const els = Array.from(document.querySelectorAll('.react-flow__edgelabel-renderer > div'));
+      const boxes = els.map((el) => el.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0);
+      for (let i = 0; i < boxes.length; i++) {
+        for (let j = i + 1; j < boxes.length; j++) {
+          const a = boxes[i];
+          const b = boxes[j];
+          if (a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1) {
+            return true;
+          }
+        }
+      }
+      return false;
+    });
+    expect(hasLabelOverlap).toBe(false);
 
     await page.screenshot({
       path: path.join(SCREENSHOTS_DIR, '20-dml-joins-statement-selector.png'),
