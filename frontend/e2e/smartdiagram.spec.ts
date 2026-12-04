@@ -862,4 +862,46 @@ WHERE a.usn = b.usn(+)
     await expect(editorPane).toBeVisible();
     await expect(toggleBtn).toHaveAttribute('aria-pressed', 'true');
   });
+
+  test('18 - Export PNG and SVG capture full diagram cleanly and reset loading state', async ({
+    page,
+  }, testInfo) => {
+    await loadProcedureSql(page);
+    const exportBtn = page.getByTestId('btn-export-menu');
+
+    // Export SVG in Execution Flow view
+    await exportBtn.click();
+    const [flowSvgDl] = await Promise.all([
+      page.waitForEvent('download', { timeout: 20000 }),
+      page.getByTestId('export-svg').click(),
+    ]);
+    const flowSvgPath = testInfo.outputPath(flowSvgDl.suggestedFilename());
+    await flowSvgDl.saveAs(flowSvgPath);
+    const flowSvgText = fs.readFileSync(flowSvgPath, 'utf-8');
+    expect(flowSvgText.startsWith('<svg')).toBe(true);
+    expect(flowSvgText.length).toBeLessThan(1_000_000);
+    expect(flowSvgText).toContain('co_employees');
+    expect(flowSvgText).toContain('.react-flow__node');
+    expect(flowSvgText).toContain('bg-slate-900');
+    await expect(exportBtn).toHaveAttribute('aria-busy', 'false');
+    await expect(page.getByTestId('export-error')).toHaveCount(0);
+
+    // Export PNG in Lineage view
+    await page.getByTestId('view-lineage').click();
+    await expect(page.getByTestId('lineage-table').first()).toBeVisible({ timeout: 8000 });
+    await page.waitForTimeout(300);
+
+    await exportBtn.click();
+    const [linPngDl] = await Promise.all([
+      page.waitForEvent('download', { timeout: 20000 }),
+      page.getByTestId('export-png').click(),
+    ]);
+    const linPngPath = testInfo.outputPath(linPngDl.suggestedFilename());
+    await linPngDl.saveAs(linPngPath);
+    const pngBytes = fs.readFileSync(linPngPath);
+    expect(pngBytes.slice(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    expect(pngBytes.length).toBeGreaterThan(20_000);
+    await expect(exportBtn).toHaveAttribute('aria-busy', 'false');
+    await expect(page.getByTestId('export-error')).toHaveCount(0);
+  });
 });
