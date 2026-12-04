@@ -82,7 +82,6 @@ export interface FlowNode {
   leadingComment: string | null;
   details: NodeDetails | null;
   span: SourceSpan;
-  isNoise: boolean;
 }
 
 export type FlowEdgeKind =
@@ -105,10 +104,6 @@ export interface FlowEdge {
 }
 
 export type FlowGroupKind =
-  | 'procedure'
-  | 'trigger'
-  | 'function'
-  | 'batch'
   | 'ifTrue'
   | 'ifFalse'
   | 'whileLoop'
@@ -156,12 +151,8 @@ export interface CommentedBlockInfo {
 
 export interface ParseMetrics {
   parseTimeMs: number;
-  totalLines: number;
   nodeCount: number;
-  edgeCount: number;
-  groupCount: number;
   tableCount: number;
-  commentedBlockCount: number;
 }
 
 export type LineageClusterKind = 'local' | 'server' | 'database';
@@ -238,7 +229,6 @@ export interface JoinBranchSummary {
   label: string;
   startLine: number;
   tableCount: number;
-  edgeCount: number;
   statementKind?: string | null;
   targetTable?: string | null;
   nodeId?: string | null;
@@ -301,12 +291,6 @@ export interface FlowGraphDocument {
   metrics: ParseMetrics;
   lineage: DataLineageGraph | null;
   joinGraph?: JoinGraph | null;
-}
-
-export interface SqlDialectDescriptor {
-  id: string;
-  name: string;
-  available: boolean;
 }
 
 export type CrossObjectLinkKind = 'execCall' | 'triggerFire' | 'viewRef';

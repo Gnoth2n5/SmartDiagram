@@ -354,7 +354,7 @@ internal static class ProceduralDmlExtractor
                 {
                     if (!string.IsNullOrWhiteSpace(derivedAlias))
                     {
-                        localAliases[derivedAlias] = extAnchor with { Alias = extAnchor.Alias };
+                        localAliases[derivedAlias] = extAnchor;
                     }
                     branchAnchor ??= extAnchor;
                     return extAnchor;
@@ -1085,7 +1085,7 @@ internal static class ProceduralDmlExtractor
             return;
         }
 
-        var implicitByTarget = new Dictionary<string, (string Kind, string Line)>(StringComparer.OrdinalIgnoreCase);
+        var implicitByTarget = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var relGroups = new Dictionary<string, (TableReference Left, TableReference Right, JoinEdgeKind Kind, bool IsPlus, List<JoinColumnPair> Pairs, int Line)>(StringComparer.OrdinalIgnoreCase);
 
         static bool HasOracleOuterPlus(IReadOnlyList<SqlToken> tks, int idx)
@@ -1166,7 +1166,7 @@ internal static class ProceduralDmlExtractor
 
             if (rightPlus)
             {
-                implicitByTarget[rightTbl.FullName] = ("OUTER", $"LEFT JOIN (+) {FormatJoinTarget(rightTbl)}");
+                implicitByTarget[rightTbl.FullName] = $"LEFT JOIN (+) {FormatJoinTarget(rightTbl)}";
                 relLeft = leftTbl;
                 relRight = rightTbl;
                 colLeft = leftCol;
@@ -1176,7 +1176,7 @@ internal static class ProceduralDmlExtractor
             }
             else if (leftPlus)
             {
-                implicitByTarget[leftTbl.FullName] = ("OUTER", $"RIGHT JOIN (+) {FormatJoinTarget(leftTbl)}");
+                implicitByTarget[leftTbl.FullName] = $"RIGHT JOIN (+) {FormatJoinTarget(leftTbl)}";
                 relLeft = rightTbl;
                 relRight = leftTbl;
                 colLeft = rightCol;
@@ -1186,10 +1186,7 @@ internal static class ProceduralDmlExtractor
             }
             else
             {
-                if (!implicitByTarget.ContainsKey(rightTbl.FullName))
-                {
-                    implicitByTarget[rightTbl.FullName] = ("INNER", $"INNER JOIN (WHERE) {FormatJoinTarget(rightTbl)}");
-                }
+                implicitByTarget.TryAdd(rightTbl.FullName, $"INNER JOIN (WHERE) {FormatJoinTarget(rightTbl)}");
                 relLeft = leftTbl;
                 relRight = rightTbl;
                 colLeft = leftCol;
@@ -1216,9 +1213,9 @@ internal static class ProceduralDmlExtractor
 
         foreach (var entry in implicitByTarget.Values)
         {
-            if (!joins.Contains(entry.Line, StringComparer.OrdinalIgnoreCase))
+            if (!joins.Contains(entry, StringComparer.OrdinalIgnoreCase))
             {
-                joins.Add(entry.Line);
+                joins.Add(entry);
             }
         }
 

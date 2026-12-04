@@ -34,7 +34,7 @@ const FILTER_OPTIONS: FilterOption[] = [
   { key: 'showCommentedBlocks', label: 'Commented', testId: 'filter-commented', countKind: 'commentedBlock' },
 ];
 
-export function Toolbar({ onFitView }: { onFitView: () => void }) {
+export function Toolbar() {
   const {
     document,
     viewMode,
@@ -49,6 +49,7 @@ export function Toolbar({ onFitView }: { onFitView: () => void }) {
     expandAllGroups,
     setFocusedEntity,
     toggleSqlEditor,
+    requestFitView,
   } = useDiagramStore();
 
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -372,7 +373,7 @@ export function Toolbar({ onFitView }: { onFitView: () => void }) {
         <button
           type="button"
           data-testid="btn-fit-view"
-          onClick={onFitView}
+          onClick={requestFitView}
           className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
         >
           <Maximize2 className="w-3 h-3 text-slate-400" />

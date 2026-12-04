@@ -20,7 +20,6 @@ internal sealed class TSqlFlowGraphBuilder
     private readonly string _sql;
     private readonly TSqlCommentMapper _commentMapper;
     private readonly TSqlTableExtractor _tableExtractor = new();
-    private readonly ParseOptions _options;
 
     private readonly List<SqlObjectSummary> _objects = [];
     private readonly List<FlowNode> _nodes = [];
@@ -34,11 +33,10 @@ internal sealed class TSqlFlowGraphBuilder
     private int _objSeq;
     private int _nextCommentBlockIdx;
 
-    public TSqlFlowGraphBuilder(string sql, TSqlCommentMapper commentMapper, ParseOptions options)
+    public TSqlFlowGraphBuilder(string sql, TSqlCommentMapper commentMapper)
     {
         _sql = sql;
         _commentMapper = commentMapper;
-        _options = options;
     }
 
     public FlowGraphDocument Build(TSqlScript script, IReadOnlyList<DiagnosticItem> diagnostics, long parseTimeMs)
@@ -48,8 +46,8 @@ internal sealed class TSqlFlowGraphBuilder
             BuildBatch(batch);
         }
 
-        // Flush any remaining commented blocks at the end if requested
-        if (_options.IncludeCommentedBlocks && _nodes.Count > 0)
+        // Flush any remaining commented blocks at the end
+        if (_nodes.Count > 0)
         {
             EmitRemainingCommentedBlocksAfterLastNode();
         }
@@ -57,7 +55,6 @@ internal sealed class TSqlFlowGraphBuilder
         var tableSummaries = BuildTableSummaries();
         var lineage = DataLineageBuilder.Build(_nodes, _edges, _groups);
         var joinGraph = JoinGraphBuilder.Build(_nodes);
-        var totalLines = string.IsNullOrEmpty(_sql) ? 0 : _sql.Count(c => c == '\n') + 1;
 
         return new FlowGraphDocument(
             Dialect: "tsql",
@@ -70,12 +67,8 @@ internal sealed class TSqlFlowGraphBuilder
             Diagnostics: diagnostics,
             Metrics: new ParseMetrics(
                 ParseTimeMs: parseTimeMs,
-                TotalLines: totalLines,
                 NodeCount: _nodes.Count,
-                EdgeCount: _edges.Count,
-                GroupCount: _groups.Count,
-                TableCount: tableSummaries.Count,
-                CommentedBlockCount: _commentMapper.CommentedBlocks.Count
+                TableCount: tableSummaries.Count
             ),
             Lineage: lineage,
             JoinGraph: joinGraph
@@ -226,8 +219,7 @@ internal sealed class TSqlFlowGraphBuilder
             SqlSnippet: TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(trig, _sql), 200),
             LeadingComment: _commentMapper.ClaimLeadingComment(span.StartLine),
             Details: new NodeDetails(null, Array.Empty<string>(), null, null, false, targetTable, events),
-            Span: span,
-            IsNoise: false
+            Span: span
         ));
 
         var endId = NextNodeId();
@@ -347,8 +339,7 @@ internal sealed class TSqlFlowGraphBuilder
                     SqlSnippet: TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(cte, _sql), 220),
                     LeadingComment: _commentMapper.ClaimLeadingComment(cteSpan.StartLine),
                     Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null, ext.JoinRelations, ext.SelectedColumns),
-                    Span: cteSpan,
-                    IsNoise: false));
+                    Span: cteSpan));
 
                 var parentCtes = ext.Tables
                     .Where(t => t.IsCte && cteNodeIdByName.ContainsKey(t.TableName))
@@ -440,8 +431,7 @@ internal sealed class TSqlFlowGraphBuilder
                     SqlSnippet: TSqlFragmentHelpers.CollapseAndTruncate(TSqlFragmentHelpers.GetSnippet(spec, _sql), 220),
                     LeadingComment: _commentMapper.ClaimLeadingComment(branchSpan.StartLine),
                     Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null, ext.JoinRelations, branchProjections),
-                    Span: branchSpan,
-                    IsNoise: false));
+                    Span: branchSpan));
 
                 var parentCtes = ext.Tables
                     .Where(t => t.IsCte && cteNodeIdByName.ContainsKey(t.TableName))
@@ -521,15 +511,12 @@ internal sealed class TSqlFlowGraphBuilder
             var span = TSqlFragmentHelpers.GetSpan(rawStmt, _sql);
 
             // Interleave any commented-out SQL blocks sitting right before this statement
-            if (_options.IncludeCommentedBlocks)
+            var commentedRes = EmitCommentedBlocksBefore(span.StartLine, parentGroupId);
+            foreach (var cNodeId in commentedRes)
             {
-                var commentedRes = EmitCommentedBlocksBefore(span.StartLine, parentGroupId);
-                foreach (var cNodeId in commentedRes)
-                {
-                    firstEntry ??= cNodeId;
-                    WireExits(currentExits, cNodeId);
-                    currentExits = [new FlowExit(cNodeId, FlowEdgeKind.Sequential, null)];
-                }
+                firstEntry ??= cNodeId;
+                WireExits(currentExits, cNodeId);
+                currentExits = [new FlowExit(cNodeId, FlowEdgeKind.Sequential, null)];
             }
 
             var step = BuildSingleStatement(rawStmt, parentGroupId, loopCtx, endNodeId, inTriggerContext);
@@ -632,8 +619,7 @@ internal sealed class TSqlFlowGraphBuilder
             SqlSnippet: $"IF {TSqlFragmentHelpers.GetSnippet(ifStmt.Predicate, _sql)}",
             LeadingComment: leadingComment,
             Details: new NodeDetails(condText, extraction.Joins, null, null, false, null, null),
-            Span: span,
-            IsNoise: false
+            Span: span
         ));
 
         var exits = new List<FlowExit>();
@@ -748,8 +734,7 @@ internal sealed class TSqlFlowGraphBuilder
             SqlSnippet: $"WHILE {TSqlFragmentHelpers.GetSnippet(whileStmt.Predicate, _sql)}",
             LeadingComment: leadingComment,
             Details: new NodeDetails(condText, extraction.Joins, null, null, false, null, null),
-            Span: span,
-            IsNoise: false
+            Span: span
         ));
 
         var loopCtx = new LoopContext(condNodeId);
@@ -826,8 +811,7 @@ internal sealed class TSqlFlowGraphBuilder
             SqlSnippet: "BREAK",
             LeadingComment: _commentMapper.ClaimLeadingComment(span.StartLine),
             Details: null,
-            Span: span,
-            IsNoise: false
+            Span: span
         ));
 
         loopCtx?.BreakExits.Add(new FlowExit(nodeId, FlowEdgeKind.BreakExit, "Break"));
@@ -849,8 +833,7 @@ internal sealed class TSqlFlowGraphBuilder
             SqlSnippet: "CONTINUE",
             LeadingComment: _commentMapper.ClaimLeadingComment(span.StartLine),
             Details: null,
-            Span: span,
-            IsNoise: false
+            Span: span
         ));
 
         if (loopCtx is not null)
@@ -885,8 +868,7 @@ internal sealed class TSqlFlowGraphBuilder
             SqlSnippet: snippet,
             LeadingComment: _commentMapper.ClaimLeadingComment(span.StartLine),
             Details: null,
-            Span: span,
-            IsNoise: false
+            Span: span
         ));
 
         AddEdge(nodeId, endNodeId, FlowEdgeKind.ReturnExit, kind == FlowNodeKind.Throw ? "Throw" : "Return");
@@ -900,7 +882,7 @@ internal sealed class TSqlFlowGraphBuilder
         var leadingComment = _commentMapper.ClaimLeadingComment(span.StartLine);
         var extraction = _tableExtractor.Extract(stmt, _sql, inTriggerContext);
 
-        var (kind, label, subtitle, execTarget, isDynamicSql, isNoise) = ClassifyStatement(stmt, snippet, extraction);
+        var (kind, label, subtitle, execTarget, isDynamicSql) = ClassifyStatement(stmt, snippet, extraction);
 
         var nodeId = NextNodeId();
         _nodes.Add(new FlowNode(
@@ -923,14 +905,13 @@ internal sealed class TSqlFlowGraphBuilder
                 TriggerEvents: null,
                 JoinRelations: extraction.JoinRelations,
                 SelectedColumns: extraction.SelectedColumns),
-            Span: span,
-            IsNoise: isNoise
+            Span: span
         ));
 
         return new BuildResult(nodeId, [new FlowExit(nodeId, FlowEdgeKind.Sequential, null)]);
     }
 
-    private static (FlowNodeKind Kind, string Label, string? Subtitle, string? ExecTarget, bool IsDynamicSql, bool IsNoise) ClassifyStatement(
+    private static (FlowNodeKind Kind, string Label, string? Subtitle, string? ExecTarget, bool IsDynamicSql) ClassifyStatement(
         TSqlStatement stmt,
         string snippet,
         TSqlTableExtractor.ExtractionResult extraction)
@@ -941,25 +922,25 @@ internal sealed class TSqlFlowGraphBuilder
                 return (FlowNodeKind.Insert,
                     extraction.TargetTable?.TableName ?? "INSERT",
                     BuildSourceSummary(extraction),
-                    null, false, false);
+                    null, false);
 
             case UpdateStatement:
                 return (FlowNodeKind.Update,
                     extraction.TargetTable?.TableName ?? "UPDATE",
                     BuildSourceSummary(extraction),
-                    null, false, false);
+                    null, false);
 
             case DeleteStatement:
                 return (FlowNodeKind.Delete,
                     extraction.TargetTable?.TableName ?? "DELETE",
                     BuildSourceSummary(extraction),
-                    null, false, false);
+                    null, false);
 
             case MergeStatement:
                 return (FlowNodeKind.Merge,
                     extraction.TargetTable?.TableName ?? "MERGE",
                     BuildSourceSummary(extraction),
-                    null, false, false);
+                    null, false);
 
             case SelectStatement sel:
                 if (sel.Into is not null && extraction.TargetTable is not null)
@@ -967,40 +948,40 @@ internal sealed class TSqlFlowGraphBuilder
                     return (FlowNodeKind.Insert,
                         extraction.TargetTable.TableName,
                         "SELECT ... INTO",
-                        null, false, false);
+                        null, false);
                 }
 
                 var selectTarget = extraction.Tables.FirstOrDefault()?.TableName ?? "SELECT";
                 return (FlowNodeKind.Select,
                     selectTarget,
                     TSqlFragmentHelpers.CollapseAndTruncate(snippet, 75),
-                    null, false, false);
+                    null, false);
 
             case ExecuteStatement exec:
                 var (execName, isDyn) = ExtractExecInfo(exec);
                 return (FlowNodeKind.Exec,
                     execName ?? "EXEC",
                     isDyn ? "Dynamic SQL execution" : "Stored Procedure call",
-                    execName, isDyn, false);
+                    execName, isDyn);
 
             case PrintStatement:
                 return (FlowNodeKind.Print,
                     "PRINT",
                     TSqlFragmentHelpers.CollapseAndTruncate(snippet, 75),
-                    null, false, true);
+                    null, false);
 
             case SetVariableStatement setVar:
                 var varName = setVar.Variable?.Name ?? "Variable";
                 return (FlowNodeKind.Set,
                     $"SET {varName}",
                     TSqlFragmentHelpers.CollapseAndTruncate(snippet, 75),
-                    null, false, true);
+                    null, false);
 
             case WaitForStatement:
                 return (FlowNodeKind.Waitfor,
                     "WAITFOR",
                     TSqlFragmentHelpers.CollapseAndTruncate(snippet, 75),
-                    null, false, true);
+                    null, false);
 
             case DeclareVariableStatement decl:
                 var declNames = string.Join(", ", decl.Declarations.Select(d => d.VariableName.Value).Take(3));
@@ -1008,34 +989,34 @@ internal sealed class TSqlFlowGraphBuilder
                 return (FlowNodeKind.Declare,
                     $"DECLARE {declNames}{extra}",
                     $"{decl.Declarations.Count} variable(s)",
-                    null, false, true);
+                    null, false);
 
             case DeclareTableVariableStatement declTbl:
                 return (FlowNodeKind.Declare,
                     $"DECLARE {declTbl.Body?.VariableName?.Value ?? "@table"}",
                     "Table variable",
-                    null, false, true);
+                    null, false);
 
             case BeginTransactionStatement:
-                return (FlowNodeKind.Transaction, "BEGIN TRANSACTION", null, null, false, false);
+                return (FlowNodeKind.Transaction, "BEGIN TRANSACTION", null, null, false);
             case CommitTransactionStatement:
-                return (FlowNodeKind.Transaction, "COMMIT TRANSACTION", null, null, false, false);
+                return (FlowNodeKind.Transaction, "COMMIT TRANSACTION", null, null, false);
             case RollbackTransactionStatement:
-                return (FlowNodeKind.Transaction, "ROLLBACK TRANSACTION", null, null, false, false);
+                return (FlowNodeKind.Transaction, "ROLLBACK TRANSACTION", null, null, false);
 
             case RaiseErrorStatement:
-                return (FlowNodeKind.Throw, "RAISERROR", TSqlFragmentHelpers.CollapseAndTruncate(snippet, 75), null, false, false);
+                return (FlowNodeKind.Throw, "RAISERROR", TSqlFragmentHelpers.CollapseAndTruncate(snippet, 75), null, false);
 
             case DeclareCursorStatement cur:
-                return (FlowNodeKind.Cursor, $"DECLARE CURSOR {cur.Name?.Value}", null, null, false, false);
+                return (FlowNodeKind.Cursor, $"DECLARE CURSOR {cur.Name?.Value}", null, null, false);
             case OpenCursorStatement openCur:
-                return (FlowNodeKind.Cursor, $"OPEN {openCur.Cursor?.Name?.Value}", null, null, false, false);
+                return (FlowNodeKind.Cursor, $"OPEN {openCur.Cursor?.Name?.Value}", null, null, false);
             case FetchCursorStatement fetchCur:
-                return (FlowNodeKind.Cursor, $"FETCH {fetchCur.Cursor?.Name?.Value}", null, null, false, false);
+                return (FlowNodeKind.Cursor, $"FETCH {fetchCur.Cursor?.Name?.Value}", null, null, false);
             case CloseCursorStatement closeCur:
-                return (FlowNodeKind.Cursor, $"CLOSE {closeCur.Cursor?.Name?.Value}", null, null, false, false);
+                return (FlowNodeKind.Cursor, $"CLOSE {closeCur.Cursor?.Name?.Value}", null, null, false);
             case DeallocateCursorStatement deallocCur:
-                return (FlowNodeKind.Cursor, $"DEALLOCATE {deallocCur.Cursor?.Name?.Value}", null, null, false, false);
+                return (FlowNodeKind.Cursor, $"DEALLOCATE {deallocCur.Cursor?.Name?.Value}", null, null, false);
 
             case CreateTableStatement:
             case AlterTableStatement:
@@ -1044,13 +1025,13 @@ internal sealed class TSqlFlowGraphBuilder
                 return (FlowNodeKind.Ddl,
                     TSqlFragmentHelpers.CollapseAndTruncate(snippet, 55),
                     "DDL Operation",
-                    null, false, false);
+                    null, false);
 
             default:
                 return (FlowNodeKind.Other,
                     stmt.GetType().Name.Replace("Statement", string.Empty),
                     TSqlFragmentHelpers.CollapseAndTruncate(snippet, 75),
-                    null, false, false);
+                    null, false);
         }
     }
 
@@ -1133,8 +1114,7 @@ internal sealed class TSqlFlowGraphBuilder
             SqlSnippet: snippet,
             LeadingComment: null,
             Details: null,
-            Span: block.Span,
-            IsNoise: true
+            Span: block.Span
         ));
 
         return nodeId;
@@ -1179,8 +1159,7 @@ internal sealed class TSqlFlowGraphBuilder
             SqlSnippet: label,
             LeadingComment: null,
             Details: null,
-            Span: span,
-            IsNoise: false
+            Span: span
         ));
         return id;
     }
@@ -1198,8 +1177,7 @@ internal sealed class TSqlFlowGraphBuilder
             SqlSnippet: "END",
             LeadingComment: null,
             Details: null,
-            Span: span,
-            IsNoise: false
+            Span: span
         ));
     }
 

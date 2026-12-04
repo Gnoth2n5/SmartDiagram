@@ -33,15 +33,7 @@ export function expandCrossObjectLinks(
   );
 
   for (const link of activeLinks) {
-    expandSingleLink(
-      link,
-      workspace,
-      nodes,
-      edges,
-      groups,
-      visitedObjects,
-      1
-    );
+    expandSingleLink(link, workspace, nodes, edges, groups, visitedObjects);
   }
 
   return {
@@ -58,11 +50,8 @@ function expandSingleLink(
   nodes: FlowNode[],
   edges: FlowEdge[],
   groups: FlowGroup[],
-  visitedObjects: Set<string>,
-  currentDepth: number
+  visitedObjects: Set<string>
 ): void {
-  if (currentDepth > 3) return;
-
   const visitKey = `${link.targetFileId}:${link.targetObjectId}`;
   if (visitedObjects.has(visitKey)) {
     return;

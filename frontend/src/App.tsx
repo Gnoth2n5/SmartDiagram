@@ -10,8 +10,8 @@ export default function App() {
   const initWorkspace = useDiagramStore((s) => s.initWorkspace);
   const showSqlEditor = useDiagramStore((s) => s.showSqlEditor);
   const toggleSqlEditor = useDiagramStore((s) => s.toggleSqlEditor);
+  const requestFitView = useDiagramStore((s) => s.requestFitView);
   const [editorWidthPct, setEditorWidthPct] = useState(37);
-  const [fitTrigger, setFitTrigger] = useState(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
   const didMountRef = useRef(false);
@@ -55,15 +55,15 @@ export default function App() {
       return;
     }
     const timer = window.setTimeout(() => {
-      setFitTrigger((c) => c + 1);
+      requestFitView();
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [showSqlEditor]);
+  }, [showSqlEditor, requestFitView]);
 
   return (
     <ReactFlowProvider>
       <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden">
-        <Toolbar onFitView={() => setFitTrigger((c) => c + 1)} />
+        <Toolbar />
 
         <div ref={containerRef} className="flex-1 min-h-0 flex overflow-hidden">
           <div
@@ -86,7 +86,7 @@ export default function App() {
           )}
 
           <div className="flex-1 min-w-0 h-full">
-            <DiagramCanvas fitTrigger={fitTrigger} />
+            <DiagramCanvas />
           </div>
 
           <InspectorPanel />

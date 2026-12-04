@@ -185,14 +185,7 @@ function computeCompactLayout(
     return null;
   };
 
-  const layoutCache = new Map<string, { width: number; height: number; children: LayoutBox[] }>();
-
   const buildContainer = (parentId: string | null): { width: number; height: number; children: LayoutBox[] } => {
-    if (parentId !== null) {
-      const cached = layoutCache.get(parentId);
-      if (cached) return cached;
-    }
-
     const directNodes = graph.nodes.filter((n) => (n.parentGroupId ?? null) === parentId);
     const directGroups = graph.groups.filter((g) => (g.parentGroupId ?? null) === parentId);
 
@@ -439,11 +432,7 @@ function computeCompactLayout(
 
     const totalW = Math.max(310, maxBlockW + padX * 2);
     const totalH = Math.max(96, (blocks.length > 0 ? curY - gapY : padTop) + padBottom);
-    const result = { width: totalW, height: totalH, children: outBoxes };
-    if (parentId !== null) {
-      layoutCache.set(parentId, result);
-    }
-    return result;
+    return { width: totalW, height: totalH, children: outBoxes };
   };
 
   const rootRes = buildContainer(null);

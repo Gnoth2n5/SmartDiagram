@@ -4,7 +4,13 @@ import type { FlowGroupKind } from '../../types/flowGraph';
 import type { DiagramNodeData } from '../../layout/elkLayout';
 import { useDiagramStore } from '../../store/useDiagramStore';
 
-const GROUP_STYLES: Record<FlowGroupKind, { border: string; headerBg: string; badge: string }> = {
+const DEFAULT_GROUP_STYLE = {
+  border: 'border-slate-600/60 bg-slate-900/20',
+  headerBg: 'bg-slate-800/80 border-slate-700 text-slate-200',
+  badge: 'bg-slate-700 text-slate-200',
+};
+
+const GROUP_STYLES: Partial<Record<FlowGroupKind, typeof DEFAULT_GROUP_STYLE>> = {
   ifTrue: {
     border: 'border-emerald-500/50 bg-emerald-950/15',
     headerBg: 'bg-emerald-950/75 border-emerald-500/40 text-emerald-200',
@@ -30,26 +36,6 @@ const GROUP_STYLES: Record<FlowGroupKind, { border: string; headerBg: string; ba
     headerBg: 'bg-red-950/75 border-red-500/40 text-red-200',
     badge: 'bg-red-500/20 text-red-300',
   },
-  procedure: {
-    border: 'border-slate-600/60 bg-slate-900/20',
-    headerBg: 'bg-slate-800/80 border-slate-700 text-slate-200',
-    badge: 'bg-slate-700 text-slate-200',
-  },
-  trigger: {
-    border: 'border-fuchsia-500/50 bg-fuchsia-950/15',
-    headerBg: 'bg-fuchsia-950/75 border-fuchsia-500/40 text-fuchsia-200',
-    badge: 'bg-fuchsia-500/20 text-fuchsia-300',
-  },
-  function: {
-    border: 'border-indigo-500/50 bg-indigo-950/15',
-    headerBg: 'bg-indigo-950/75 border-indigo-500/40 text-indigo-200',
-    badge: 'bg-indigo-500/20 text-indigo-300',
-  },
-  batch: {
-    border: 'border-slate-600/60 bg-slate-900/20',
-    headerBg: 'bg-slate-800/80 border-slate-700 text-slate-200',
-    badge: 'bg-slate-700 text-slate-200',
-  },
   expandedExec: {
     border: 'border-violet-500/70 border-dashed bg-violet-950/20',
     headerBg: 'bg-violet-950/80 border-violet-500/40 text-violet-200',
@@ -71,7 +57,7 @@ export function GroupContainerNode({ data, selected }: NodeProps) {
   const payload = data as Extract<DiagramNodeData, { itemType: 'group' }>;
   const { flowGroup, isCollapsed, summary, isDimmed, isFocused, layoutDirection } = payload;
   const toggleGroupCollapse = useDiagramStore((s) => s.toggleGroupCollapse);
-  const style = GROUP_STYLES[flowGroup.kind] ?? GROUP_STYLES.batch;
+  const style = GROUP_STYLES[flowGroup.kind] ?? DEFAULT_GROUP_STYLE;
   const isHorizontal = layoutDirection === 'RIGHT';
   const auxHandle = '!w-1.5 !h-1.5 !opacity-0 !pointer-events-none';
   const collapsedVisibleHandle = '!w-2.5 !h-2.5 !bg-cyan-400 !border-slate-900';

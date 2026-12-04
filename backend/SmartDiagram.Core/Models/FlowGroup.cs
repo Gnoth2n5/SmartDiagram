@@ -2,10 +2,6 @@ namespace SmartDiagram.Core.Models;
 
 public enum FlowGroupKind
 {
-    Procedure,
-    Trigger,
-    Function,
-    Batch,
     IfTrue,
     IfFalse,
     WhileLoop,

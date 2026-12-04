@@ -131,6 +131,7 @@ interface DiagramState {
   toggleSqlEditor: () => void;
   inspectNodeJoins: (nodeId: string) => void;
   requestJumpToLine: (line: number, endLine?: number) => void;
+  requestFitView: () => void;
 }
 
 export const useDiagramStore = create<DiagramState>((set, get) => ({
@@ -643,4 +644,5 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
         seq: (state.jumpToLineRequest?.seq ?? 0) + 1,
       },
     })),
+  requestFitView: () => set((state) => ({ fitViewSeq: state.fitViewSeq + 1 })),
 }));

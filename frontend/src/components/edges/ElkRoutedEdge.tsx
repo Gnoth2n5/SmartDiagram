@@ -7,7 +7,6 @@ export interface ElkPoint {
 
 export interface ElkRoutedEdgeData extends Record<string, unknown> {
   elkPoints?: ElkPoint[];
-  isProjection?: boolean;
   labelPosition?: ElkPoint;
   labelBgColor?: string;
 }

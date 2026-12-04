@@ -109,7 +109,6 @@ public static class JoinGraphBuilder
         public string? TargetTable { get; } = targetTable;
         public string? NodeId { get; } = nodeId;
         public HashSet<string> TableIds { get; } = new(StringComparer.Ordinal);
-        public HashSet<string> EdgeIds { get; } = new(StringComparer.Ordinal);
     }
 
     public static JoinGraph Build(IReadOnlyList<FlowNode> nodes)
@@ -271,7 +270,6 @@ public static class JoinGraphBuilder
                     {
                         bMeta.TableIds.Add(src.Id);
                         bMeta.TableIds.Add(dst.Id);
-                        bMeta.EdgeIds.Add(edge.Id);
                     }
 
                     foreach (var pair in rel.ColumnPairs)
@@ -418,8 +416,8 @@ public static class JoinGraphBuilder
         var branches = branchOrder.Count >= 2
             ? branchOrder
                 .Select(id => branchMeta[id])
-                .Where(m => m.TableIds.Count > 0 || m.EdgeIds.Count > 0)
-                .Select(m => new JoinBranchSummary(m.Id, m.Label, m.StartLine, m.TableIds.Count, m.EdgeIds.Count, m.StatementKind, m.TargetTable, m.NodeId))
+                .Where(m => m.TableIds.Count > 0)
+                .Select(m => new JoinBranchSummary(m.Id, m.Label, m.StartLine, m.TableIds.Count, m.StatementKind, m.TargetTable, m.NodeId))
                 .ToList()
             : null;
 

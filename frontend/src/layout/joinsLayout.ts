@@ -294,7 +294,6 @@ export async function layoutJoinGraph(
 
   const tableLookup = new Map(visibleTables.map((t) => [t.id, t]));
   const nodeDims = new Map<string, { width: number; height: number }>();
-  const selPortYMap = new Map<string, number>();
   const keyIndexLookup = new Map<string, Map<string, number>>();
   const tablePortMap = new Map<string, Map<string, number>>();
 
@@ -302,7 +301,6 @@ export async function layoutJoinGraph(
   for (const tbl of visibleTables) {
     const dims = computeJoinTableDimensions(tbl);
     nodeDims.set(tbl.id, { width: dims.width, height: dims.height });
-    selPortYMap.set(tbl.id, dims.selPortY);
 
     const kMap = new Map<string, number>();
     const pMap = new Map<string, number>();
@@ -806,7 +804,6 @@ export async function layoutJoinGraph(
         animated: isRelated && hasSelection,
         label: colLabel,
         data: {
-          isProjection: true,
           elkPoints: elkPointsMap.get(edgeId),
           labelPosition,
         },

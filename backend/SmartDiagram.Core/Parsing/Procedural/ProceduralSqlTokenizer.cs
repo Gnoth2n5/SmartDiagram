@@ -13,35 +13,13 @@ internal sealed partial class ProceduralSqlTokenizer
         _options = options;
     }
 
-    public (List<SqlToken> Tokens, List<CommentedBlockInfo> CommentedBlocks) Tokenize(
-        string sql,
-        int baseLine = 1,
-        int baseColumn = 1,
-        int baseOffset = 0)
-    {
-        var comments = new List<SqlToken>();
-        return TokenizeInternal(sql, comments, baseLine, baseColumn, baseOffset);
-    }
-
     public (List<SqlToken> Tokens, List<SqlToken> Comments, List<CommentedBlockInfo> CommentedBlocks) TokenizeFull(
         string sql,
         int baseLine = 1,
         int baseColumn = 1,
         int baseOffset = 0)
     {
-        var allComments = new List<SqlToken>();
-        var (tokens, blocks) = TokenizeInternal(sql, allComments, baseLine, baseColumn, baseOffset);
-        return (tokens, allComments, blocks);
-    }
-
-    private (List<SqlToken> Tokens, List<CommentedBlockInfo> CommentedBlocks) TokenizeInternal(
-        string sql,
-        List<SqlToken> commentsOut,
-        int baseLine,
-        int baseColumn,
-        int baseOffset)
-    {
-        // Reuse Tokenize by capturing comments inline
+        var commentsOut = new List<SqlToken>();
         var tokens = new List<SqlToken>();
         var delimiter = ";";
         var i = 0;
@@ -252,7 +230,7 @@ internal sealed partial class ProceduralSqlTokenizer
         }
 
         tokens.Add(new SqlToken(SqlTokenKind.Eof, string.Empty, string.Empty, line, col, baseOffset + len, 0));
-        return (tokens, DetectCommentedSqlBlocks(commentsOut));
+        return (tokens, commentsOut, DetectCommentedSqlBlocks(commentsOut));
     }
 
     private static List<CommentedBlockInfo> DetectCommentedSqlBlocks(List<SqlToken> comments)

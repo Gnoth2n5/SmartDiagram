@@ -6,8 +6,8 @@ const SAMPLE_DOC: FlowGraphDocument = {
   dialect: 'tsql',
   objects: [{ id: 'o1', kind: 'Procedure', name: 'dbo.P_Demo', targetTable: null, triggerEvents: null, span: { startLine: 1, startColumn: 1, endLine: 10, endColumn: 1, startOffset: 0, length: 50 } }],
   nodes: [
-    { id: 'n1', kind: 'start', label: 'PROC dbo.P_Demo', subtitle: null, parentGroupId: null, targetTable: null, tables: [], sqlSnippet: '', leadingComment: null, details: null, span: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 1, startOffset: 0, length: 1 }, isNoise: false },
-    { id: 'n2', kind: 'insert', label: 'co_employees', subtitle: null, parentGroupId: null, targetTable: null, tables: [], sqlSnippet: '', leadingComment: null, details: null, span: { startLine: 2, startColumn: 1, endLine: 2, endColumn: 1, startOffset: 0, length: 1 }, isNoise: false },
+    { id: 'n1', kind: 'start', label: 'PROC dbo.P_Demo', subtitle: null, parentGroupId: null, targetTable: null, tables: [], sqlSnippet: '', leadingComment: null, details: null, span: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 1, startOffset: 0, length: 1 } },
+    { id: 'n2', kind: 'insert', label: 'co_employees', subtitle: null, parentGroupId: null, targetTable: null, tables: [], sqlSnippet: '', leadingComment: null, details: null, span: { startLine: 2, startColumn: 1, endLine: 2, endColumn: 1, startOffset: 0, length: 1 } },
   ],
   edges: [{ id: 'e1', source: 'n1', target: 'n2', kind: 'sequential', label: null }],
   groups: [],
@@ -16,7 +16,7 @@ const SAMPLE_DOC: FlowGraphDocument = {
   ],
   commentedBlocks: [],
   diagnostics: [],
-  metrics: { parseTimeMs: 4, totalLines: 10, nodeCount: 2, edgeCount: 1, groupCount: 0, tableCount: 1, commentedBlockCount: 0 },
+  metrics: { parseTimeMs: 4, nodeCount: 2, tableCount: 1 },
   lineage: {
     clusters: [{ id: 'cl1', name: 'WVNDOOR', kind: 'server', tableCount: 1 }],
     tables: [{ id: 'lt1', fullName: 'co_employees', tableName: 'co_employees', server: 'WVNDOOR', database: null, schema: 'dbo', clusterId: 'cl1', operations: ['insert'], referenceCount: 1, isTempTable: false, isVirtualTriggerTable: false }],
@@ -47,8 +47,8 @@ describe('diagramExporter', () => {
       ...SAMPLE_DOC,
       nodes: [
         ...SAMPLE_DOC.nodes,
-        { id: 'n_print', kind: 'print', label: 'log', subtitle: null, parentGroupId: null, targetTable: null, tables: [], sqlSnippet: '', leadingComment: null, details: null, span: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 1, startOffset: 0, length: 1 }, isNoise: true },
-        { id: 'n_set', kind: 'set', label: '@x = 1', subtitle: null, parentGroupId: null, targetTable: null, tables: [], sqlSnippet: '', leadingComment: null, details: null, span: { startLine: 2, startColumn: 1, endLine: 2, endColumn: 1, startOffset: 0, length: 1 }, isNoise: true },
+        { id: 'n_print', kind: 'print', label: 'log', subtitle: null, parentGroupId: null, targetTable: null, tables: [], sqlSnippet: '', leadingComment: null, details: null, span: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 1, startOffset: 0, length: 1 } },
+        { id: 'n_set', kind: 'set', label: '@x = 1', subtitle: null, parentGroupId: null, targetTable: null, tables: [], sqlSnippet: '', leadingComment: null, details: null, span: { startLine: 2, startColumn: 1, endLine: 2, endColumn: 1, startOffset: 0, length: 1 } },
       ],
       edges: [
         { id: 'e1', source: 'n1', target: 'n_print', kind: 'sequential', label: null },

@@ -9,9 +9,8 @@ public sealed class TSqlScriptDomParser : ISqlParser
     public string Dialect => "tsql";
     public string DisplayName => "T-SQL (SQL Server)";
 
-    public FlowGraphDocument Parse(string sql, ParseOptions? options = null)
+    public FlowGraphDocument Parse(string sql)
     {
-        var effectiveOptions = options ?? new ParseOptions();
         var sw = Stopwatch.StartNew();
 
         if (string.IsNullOrWhiteSpace(sql))
@@ -26,7 +25,7 @@ public sealed class TSqlScriptDomParser : ISqlParser
                 Array.Empty<TableSummary>(),
                 Array.Empty<CommentedBlockInfo>(),
                 Array.Empty<DiagnosticItem>(),
-                new ParseMetrics(sw.ElapsedMilliseconds, 0, 0, 0, 0, 0, 0)
+                new ParseMetrics(sw.ElapsedMilliseconds, 0, 0)
             );
         }
 
@@ -46,13 +45,12 @@ public sealed class TSqlScriptDomParser : ISqlParser
         if (fragment is TSqlScript script && script.Batches.Count > 0)
         {
             var commentMapper = new TSqlCommentMapper(script.ScriptTokenStream);
-            var builder = new TSqlFlowGraphBuilder(sql, commentMapper, effectiveOptions);
+            var builder = new TSqlFlowGraphBuilder(sql, commentMapper);
             sw.Stop();
             return builder.Build(script, diagnostics, sw.ElapsedMilliseconds);
         }
 
         sw.Stop();
-        var totalLines = sql.Count(c => c == '\n') + 1;
         return new FlowGraphDocument(
             Dialect,
             Array.Empty<SqlObjectSummary>(),
@@ -62,7 +60,7 @@ public sealed class TSqlScriptDomParser : ISqlParser
             Array.Empty<TableSummary>(),
             Array.Empty<CommentedBlockInfo>(),
             diagnostics,
-            new ParseMetrics(sw.ElapsedMilliseconds, totalLines, 0, 0, 0, 0, 0)
+            new ParseMetrics(sw.ElapsedMilliseconds, 0, 0)
         );
     }
 }

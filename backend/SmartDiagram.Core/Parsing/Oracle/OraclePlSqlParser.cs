@@ -17,14 +17,13 @@ public sealed class OraclePlSqlParser : ISqlParser
         SupportColonBind: true,
         SupportDelimiterDirective: false);
 
-    public FlowGraphDocument Parse(string sql, ParseOptions? options = null)
+    public FlowGraphDocument Parse(string sql)
     {
-        var effectiveOptions = options ?? new ParseOptions();
         var sw = Stopwatch.StartNew();
         var tokenizer = new ProceduralSqlTokenizer(Options);
         var (tokens, comments, commentedBlocks) = tokenizer.TokenizeFull(sql ?? string.Empty);
 
-        var engine = new ProceduralFlowParserBase(Dialect, sql ?? string.Empty, comments, commentedBlocks, effectiveOptions);
+        var engine = new ProceduralFlowParserBase(Dialect, sql ?? string.Empty, comments, commentedBlocks);
         if (tokens.Count <= 1)
         {
             return engine.FinalizeDocument(sw);

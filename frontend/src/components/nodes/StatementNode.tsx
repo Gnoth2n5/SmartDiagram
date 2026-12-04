@@ -11,7 +11,13 @@ interface KindStyle {
   dashed?: boolean;
 }
 
-const KIND_STYLES: Record<FlowNodeKind, KindStyle> = {
+const DEFAULT_KIND_STYLE: KindStyle = {
+  badge: 'STEP',
+  badgeBg: 'bg-slate-600/30 text-slate-300 border-slate-500/40',
+  accent: 'border-l-slate-500',
+};
+
+const KIND_STYLES: Partial<Record<FlowNodeKind, KindStyle>> = {
   insert: { badge: 'INSERT', badgeBg: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40', accent: 'border-l-emerald-500' },
   update: { badge: 'UPDATE', badgeBg: 'bg-sky-500/20 text-sky-300 border-sky-500/40', accent: 'border-l-sky-500' },
   delete: { badge: 'DELETE', badgeBg: 'bg-rose-500/20 text-rose-300 border-rose-500/40', accent: 'border-l-rose-500' },
@@ -33,12 +39,6 @@ const KIND_STYLES: Record<FlowNodeKind, KindStyle> = {
     accent: 'border-l-zinc-500',
     dashed: true,
   },
-  ifCondition: { badge: 'IF', badgeBg: 'bg-amber-500/20 text-amber-300 border-amber-500/40', accent: 'border-l-amber-500' },
-  whileCondition: { badge: 'WHILE', badgeBg: 'bg-amber-500/20 text-amber-300 border-amber-500/40', accent: 'border-l-amber-500' },
-  start: { badge: 'START', badgeBg: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40', accent: 'border-l-emerald-500' },
-  end: { badge: 'END', badgeBg: 'bg-slate-600/30 text-slate-300 border-slate-500/40', accent: 'border-l-slate-500' },
-  triggerEntry: { badge: 'TRIGGER', badgeBg: 'bg-fuchsia-500/20 text-fuchsia-300 border-fuchsia-500/40', accent: 'border-l-fuchsia-500' },
-  other: { badge: 'STEP', badgeBg: 'bg-slate-600/30 text-slate-300 border-slate-500/40', accent: 'border-l-slate-500' },
 };
 
 export function StatementNode({ data, selected }: NodeProps) {
@@ -48,7 +48,7 @@ export function StatementNode({ data, selected }: NodeProps) {
   const auxHandle = '!w-1.5 !h-1.5 !opacity-0 !pointer-events-none';
   const visibleHandle = '!w-2 !h-2 !bg-slate-400 !border-slate-900';
   const { expandedLinkIds, toggleExpandLink, drillDownToLink } = useDiagramStore();
-  const style = KIND_STYLES[flowNode.kind] ?? KIND_STYLES.other;
+  const style = KIND_STYLES[flowNode.kind] ?? DEFAULT_KIND_STYLE;
   const qualifier = flowNode.targetTable?.server ?? flowNode.targetTable?.database;
 
   return (

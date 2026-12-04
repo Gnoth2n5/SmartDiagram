@@ -51,7 +51,7 @@ const edgeTypes = {
 
 type AnyNodeData = DiagramNodeData | LineageNodeData | JoinNodeData;
 
-export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
+export function DiagramCanvas() {
   const {
     document,
     activeTabId,
@@ -97,7 +97,6 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
   const [layoutSeq, setLayoutSeq] = useState(0);
   const lastFittedKeyRef = useRef<string>('');
   const lastLayoutSeqRef = useRef(0);
-  const lastFitTriggerRef = useRef(fitTrigger);
   const lastFitSeqRef = useRef(fitViewSeq);
   const prevExpandedRef = useRef<string[]>([]);
   const pendingFocusIdRef = useRef<string | null>(null);
@@ -313,7 +312,6 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
       if (rfNodes.some((n) => n.id === targetId)) {
         pendingFocusIdRef.current = null;
         lastLayoutSeqRef.current = layoutSeq;
-        lastFitTriggerRef.current = fitTrigger;
         lastFitSeqRef.current = fitViewSeq;
         const raf = requestAnimationFrame(() => {
           void fitView({ nodes: [{ id: targetId }], padding: 0.35, duration: 200 });
@@ -324,10 +322,8 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     }
 
     const layoutChanged = lastLayoutSeqRef.current !== layoutSeq;
-    const triggerChanged =
-      lastFitTriggerRef.current !== fitTrigger || lastFitSeqRef.current !== fitViewSeq;
+    const triggerChanged = lastFitSeqRef.current !== fitViewSeq;
     lastLayoutSeqRef.current = layoutSeq;
-    lastFitTriggerRef.current = fitTrigger;
     lastFitSeqRef.current = fitViewSeq;
     if (!layoutChanged && !triggerChanged) return;
 
@@ -335,7 +331,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
       void fitView({ padding: 0.2, duration: 150 });
     });
     return () => cancelAnimationFrame(raf);
-  }, [layoutSeq, fitTrigger, fitViewSeq, fitView, rfNodes, viewMode]);
+  }, [layoutSeq, fitViewSeq, fitView, rfNodes, viewMode]);
 
   return (
     <div className="h-full w-full flex flex-col relative bg-slate-950">
@@ -398,8 +394,6 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
           }
         }}
         onPaneClick={() => {
-          selectNode(null, false);
-          selectLineageTable(null);
           selectJoinTable(null);
         }}
         minZoom={0.04}

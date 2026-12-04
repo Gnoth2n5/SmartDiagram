@@ -177,8 +177,7 @@ internal sealed class TSqlTableExtractor
             spec.FromClause,
             cteNames,
             inTriggerContext,
-            fragment is InsertStatement ? targetFragmentToSkip : null,
-            resolvedTargetFragment);
+            fragment is InsertStatement ? targetFragmentToSkip : null);
 
         var insertTargetCols = fragment is InsertStatement ins && ins.InsertSpecification?.Columns is { Count: > 0 } cols
             ? cols
@@ -277,8 +276,7 @@ internal sealed class TSqlTableExtractor
             inTriggerContext,
             targetFragmentToSkip is not null && !ReferenceEquals(targetFragmentToSkip, resolvedTargetFragment)
                 ? targetFragmentToSkip
-                : null,
-            resolvedTargetFragment);
+                : null);
 
         var result = new List<SelectedColumnInfo>();
         foreach (var setClause in updSpec.SetClauses)
@@ -379,15 +377,14 @@ internal sealed class TSqlTableExtractor
         FromClause? fromClause,
         HashSet<string> cteNames,
         bool inTriggerContext,
-        NamedTableReference? skipRef = null,
-        NamedTableReference? preferredTargetRef = null)
+        NamedTableReference? skipRef = null)
     {
         var map = new Dictionary<string, List<ModelTableReference>>(StringComparer.OrdinalIgnoreCase);
         if (fromClause?.TableReferences is null) return map;
 
         foreach (var tr in fromClause.TableReferences)
         {
-            CollectScopeTableRefs(tr, map, null, cteNames, inTriggerContext, skipRef, preferredTargetRef);
+            CollectScopeTableRefs(tr, map, null, cteNames, inTriggerContext, skipRef);
         }
         return map;
     }
@@ -398,8 +395,7 @@ internal sealed class TSqlTableExtractor
         Dictionary<Microsoft.SqlServer.TransactSql.ScriptDom.TableReference, List<ModelTableReference>>? byAst,
         HashSet<string> cteNames,
         bool inTriggerContext,
-        NamedTableReference? skipRef,
-        NamedTableReference? preferredTargetRef)
+        NamedTableReference? skipRef)
     {
         static void AddAliasKey(Dictionary<string, List<ModelTableReference>> map, string key, ModelTableReference model)
         {
@@ -457,17 +453,17 @@ internal sealed class TSqlTableExtractor
                 break;
 
             case QualifiedJoin qj:
-                CollectScopeTableRefs(qj.FirstTableReference, byAlias, byAst, cteNames, inTriggerContext, skipRef, preferredTargetRef);
-                CollectScopeTableRefs(qj.SecondTableReference, byAlias, byAst, cteNames, inTriggerContext, skipRef, preferredTargetRef);
+                CollectScopeTableRefs(qj.FirstTableReference, byAlias, byAst, cteNames, inTriggerContext, skipRef);
+                CollectScopeTableRefs(qj.SecondTableReference, byAlias, byAst, cteNames, inTriggerContext, skipRef);
                 break;
 
             case UnqualifiedJoin uj:
-                CollectScopeTableRefs(uj.FirstTableReference, byAlias, byAst, cteNames, inTriggerContext, skipRef, preferredTargetRef);
-                CollectScopeTableRefs(uj.SecondTableReference, byAlias, byAst, cteNames, inTriggerContext, skipRef, preferredTargetRef);
+                CollectScopeTableRefs(uj.FirstTableReference, byAlias, byAst, cteNames, inTriggerContext, skipRef);
+                CollectScopeTableRefs(uj.SecondTableReference, byAlias, byAst, cteNames, inTriggerContext, skipRef);
                 break;
 
             case JoinParenthesisTableReference jp:
-                CollectScopeTableRefs(jp.Join, byAlias, byAst, cteNames, inTriggerContext, skipRef, preferredTargetRef);
+                CollectScopeTableRefs(jp.Join, byAlias, byAst, cteNames, inTriggerContext, skipRef);
                 break;
         }
     }
@@ -552,7 +548,7 @@ internal sealed class TSqlTableExtractor
 
             foreach (var tr in tableRefs)
             {
-                CollectScopeTableRefs(tr, byAlias, byAst, cteNames, inTriggerContext, skipAliasTarget, resolvedTargetFragment);
+                CollectScopeTableRefs(tr, byAlias, byAst, cteNames, inTriggerContext, skipAliasTarget);
             }
 
             if (extraTargetModel is not null && extraTargetAst is not null)
@@ -643,7 +639,7 @@ internal sealed class TSqlTableExtractor
                     }
                     var srcByAst = new Dictionary<Microsoft.SqlServer.TransactSql.ScriptDom.TableReference, List<ModelTableReference>>(ReferenceEqualityComparer.Instance);
                     var srcByAlias = new Dictionary<string, List<ModelTableReference>>(StringComparer.OrdinalIgnoreCase);
-                    CollectScopeTableRefs(sourceTr, srcByAlias, srcByAst, cteNames, inTriggerContext, null, null);
+                    CollectScopeTableRefs(sourceTr, srcByAlias, srcByAst, cteNames, inTriggerContext, null);
 
                     // Add target alias/table too so ON cond equalities resolve both sides
                     if (!string.IsNullOrWhiteSpace(tgtModel.Alias)) srcByAlias[tgtModel.Alias] = [tgtModel];

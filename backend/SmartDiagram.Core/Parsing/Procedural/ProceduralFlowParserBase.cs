@@ -19,7 +19,6 @@ internal sealed class ProceduralFlowParserBase
     private readonly string _rawSql;
     private readonly List<SqlToken> _comments;
     private readonly List<CommentedBlockInfo> _commentedBlocks;
-    private readonly ParseOptions _options;
 
     private readonly List<SqlObjectSummary> _objects = [];
     private readonly List<FlowNode> _nodes = [];
@@ -39,14 +38,12 @@ internal sealed class ProceduralFlowParserBase
         string dialect,
         string rawSql,
         List<SqlToken> comments,
-        List<CommentedBlockInfo> commentedBlocks,
-        ParseOptions options)
+        List<CommentedBlockInfo> commentedBlocks)
     {
         _dialect = dialect;
         _rawSql = rawSql;
         _comments = comments;
         _commentedBlocks = commentedBlocks;
-        _options = options;
     }
 
     public FlowGraphDocument FinalizeDocument(Stopwatch sw)
@@ -55,7 +52,6 @@ internal sealed class ProceduralFlowParserBase
         var tableSummaries = BuildTableSummaries();
         var lineage = DataLineageBuilder.Build(_nodes, _edges, _groups);
         var joinGraph = JoinGraphBuilder.Build(_nodes);
-        var totalLines = string.IsNullOrEmpty(_rawSql) ? 0 : _rawSql.Count(c => c == '\n') + 1;
 
         return new FlowGraphDocument(
             Dialect: _dialect,
@@ -68,12 +64,8 @@ internal sealed class ProceduralFlowParserBase
             Diagnostics: _diagnostics,
             Metrics: new ParseMetrics(
                 ParseTimeMs: sw.ElapsedMilliseconds,
-                TotalLines: totalLines,
                 NodeCount: _nodes.Count,
-                EdgeCount: _edges.Count,
-                GroupCount: _groups.Count,
-                TableCount: tableSummaries.Count,
-                CommentedBlockCount: _commentedBlocks.Count),
+                TableCount: tableSummaries.Count),
             Lineage: lineage,
             JoinGraph: joinGraph);
     }
@@ -113,8 +105,7 @@ internal sealed class ProceduralFlowParserBase
                 SqlSnippet: SliceSql(objectSpan, 200),
                 LeadingComment: ClaimLeadingComment(objectSpan.StartLine),
                 Details: new NodeDetails(null, Array.Empty<string>(), null, null, false, triggerTable, triggerEvents),
-                Span: objectSpan,
-                IsNoise: false));
+                Span: objectSpan));
         }
         else
         {
@@ -286,8 +277,7 @@ internal sealed class ProceduralFlowParserBase
                 SqlSnippet: SliceSql(cteSpan, 220),
                 LeadingComment: ClaimLeadingComment(cteSpan.StartLine),
                 Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null, ext.JoinRelations, ext.SelectedColumns, ext.SelectedColumnsByTable),
-                Span: cteSpan,
-                IsNoise: false));
+                Span: cteSpan));
 
             var parentCtes = ext.Tables
                 .Where(t => t.IsCte && cteNodeIdByName.ContainsKey(t.TableName))
@@ -392,8 +382,7 @@ internal sealed class ProceduralFlowParserBase
                     LeadingComment: leadingComment,
                     Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null,
                         ext.JoinRelations, ext.SelectedColumns, ext.SelectedColumnsByTable, branchIdStr, branchLabel),
-                    Span: innerSpan,
-                    IsNoise: false));
+                    Span: innerSpan));
 
                 innerNodeIds.Add(innerId);
                 AddEdge(startId, innerId, FlowEdgeKind.Sequential, null);
@@ -437,8 +426,7 @@ internal sealed class ProceduralFlowParserBase
                 LeadingComment: ClaimLeadingComment(outerSpan.StartLine),
                 Details: new NodeDetails(null, outerExt.Joins, outerExt.WhereSummary, null, false, null, null,
                     outerExt.JoinRelations, outerProjections, outerExt.SelectedColumnsByTable, "outer", "Outer SELECT"),
-                Span: outerSpan,
-                IsNoise: false));
+                Span: outerSpan));
 
             foreach (var iId in innerNodeIds)
             {
@@ -504,8 +492,7 @@ internal sealed class ProceduralFlowParserBase
                     LeadingComment: leadingComment,
                     Details: new NodeDetails(null, ext.Joins, ext.WhereSummary, null, false, null, null,
                         ext.JoinRelations, branchProjections, ext.SelectedColumnsByTable, branchIdStr, branchLabel),
-                    Span: branchSpan,
-                    IsNoise: false));
+                    Span: branchSpan));
 
                 var parentCtes = ext.Tables
                     .Where(t => t.IsCte && cteNodeIdByName.ContainsKey(t.TableName))
@@ -780,7 +767,7 @@ internal sealed class ProceduralFlowParserBase
                     if (declEnd > pos)
                     {
                         var declSpan = SpanFromTokens(tokens[pos], tokens[declEnd - 1]);
-                        var declNodeId = AddSimpleNode(FlowNodeKind.Declare, "DECLARE", "Local variables", parentGroupId, declSpan, isNoise: true);
+                        var declNodeId = AddSimpleNode(FlowNodeKind.Declare, "DECLARE", "Local variables", parentGroupId, declSpan);
                         firstEntry ??= declNodeId;
                         WireExits(currentExits, declNodeId);
                         currentExits = [new FlowExit(declNodeId, FlowEdgeKind.Sequential, null)];
@@ -790,14 +777,11 @@ internal sealed class ProceduralFlowParserBase
                 }
             }
 
-            if (_options.IncludeCommentedBlocks)
+            foreach (var cNodeId in EmitCommentedBlocksBefore(tokens[pos].Line, parentGroupId))
             {
-                foreach (var cNodeId in EmitCommentedBlocksBefore(tokens[pos].Line, parentGroupId))
-                {
-                    firstEntry ??= cNodeId;
-                    WireExits(currentExits, cNodeId);
-                    currentExits = [new FlowExit(cNodeId, FlowEdgeKind.Sequential, null)];
-                }
+                firstEntry ??= cNodeId;
+                WireExits(currentExits, cNodeId);
+                currentExits = [new FlowExit(cNodeId, FlowEdgeKind.Sequential, null)];
             }
 
             var step = ParseSingleStatement(tokens, ref pos, parentGroupId, loopCtx, endNodeId, inTriggerContext);
@@ -876,7 +860,7 @@ internal sealed class ProceduralFlowParserBase
             {
                 var slice = ConsumeToSemicolon(tokens, ref pos);
                 var span = SpanFromSlice(slice);
-                var id = AddSimpleNode(FlowNodeKind.Transaction, "BEGIN TRANSACTION", null, parentGroupId, span, isNoise: false);
+                var id = AddSimpleNode(FlowNodeKind.Transaction, "BEGIN TRANSACTION", null, parentGroupId, span);
                 return new BuildResult(id, [new FlowExit(id, FlowEdgeKind.Sequential, null)]);
             }
 
@@ -918,7 +902,7 @@ internal sealed class ProceduralFlowParserBase
             var slice = ConsumeToSemicolon(tokens, ref pos);
             var span = SpanFromSlice(slice);
             var snippet = SliceSql(span, 200);
-            var id = AddSimpleNode(FlowNodeKind.Return, "RETURN", Collapse(snippet, 70), parentGroupId, span, isNoise: false);
+            var id = AddSimpleNode(FlowNodeKind.Return, "RETURN", Collapse(snippet, 70), parentGroupId, span);
             AddEdge(id, endNodeId, FlowEdgeKind.ReturnExit, "Return");
             return new BuildResult(id, []);
         }
@@ -958,7 +942,6 @@ internal sealed class ProceduralFlowParserBase
             pos++; // consume EXCEPTION
 
             var catchGroupId = AddGroup(FlowGroupKind.CatchBlock, "EXCEPTION Handler", null, parentGroupId, SpanFromTokens(excTok, excTok), 1);
-            string? firstCatchEntry = null;
 
             while (pos < tokens.Count && tokens[pos].Kind != SqlTokenKind.Eof && !tokens[pos].IsKeyword("END"))
             {
@@ -971,7 +954,6 @@ internal sealed class ProceduralFlowParserBase
                     var handlerRes = ParseBlockStatements(tokens, ref pos, catchGroupId, loopCtx, endNodeId, inTriggerContext, stopOnEndKeyword: true, "WHEN");
                     if (handlerRes.EntryId is not null)
                     {
-                        firstCatchEntry ??= handlerRes.EntryId;
                         if (tryRes.EntryId is not null)
                         {
                             AddEdge(tryRes.EntryId, handlerRes.EntryId, FlowEdgeKind.CatchBranch, $"On {Collapse(whenCond, 24)}");
@@ -1040,8 +1022,7 @@ internal sealed class ProceduralFlowParserBase
             SqlSnippet: $"IF {string.Join(" ", condTokens.Select(t => t.Text))}",
             LeadingComment: ClaimLeadingComment(startTok.Line),
             Details: new NodeDetails(condText, extraction.Joins, null, null, false, null, null),
-            Span: condSpan,
-            IsNoise: false));
+            Span: condSpan));
 
         var exits = new List<FlowExit>();
 
@@ -1139,8 +1120,7 @@ internal sealed class ProceduralFlowParserBase
             SqlSnippet: $"CASE {header}",
             LeadingComment: ClaimLeadingComment(caseTok.Line),
             Details: new NodeDetails(string.IsNullOrEmpty(header) ? "CASE" : header, Array.Empty<string>(), null, null, false, null, null),
-            Span: caseSpan,
-            IsNoise: false));
+            Span: caseSpan));
 
         var exits = new List<FlowExit>();
         var hasElse = false;
@@ -1231,8 +1211,7 @@ internal sealed class ProceduralFlowParserBase
             SqlSnippet: $"{kw} {condText}",
             LeadingComment: ClaimLeadingComment(startTok.Line),
             Details: new NodeDetails(condText, Array.Empty<string>(), null, null, false, null, null),
-            Span: SpanFromTokens(startTok, startTok),
-            IsNoise: false));
+            Span: SpanFromTokens(startTok, startTok)));
 
         var loopCtx = new LoopContext(condId);
         var bodyRes = ParseBlockStatements(tokens, ref pos, groupId, loopCtx, endNodeId, inTriggerContext, stopOnEndKeyword: true);
@@ -1293,8 +1272,7 @@ internal sealed class ProceduralFlowParserBase
             SqlSnippet: $"UNTIL {condText}",
             LeadingComment: null,
             Details: new NodeDetails(condText, Array.Empty<string>(), null, null, false, null, null),
-            Span: SpanFromTokens(startTok, startTok),
-            IsNoise: false));
+            Span: SpanFromTokens(startTok, startTok)));
 
         if (bodyRes.EntryId is not null)
         {
@@ -1340,17 +1318,16 @@ internal sealed class ProceduralFlowParserBase
                 SqlSnippet: SliceSql(span, 200),
                 LeadingComment: ClaimLeadingComment(span.StartLine),
                 Details: new NodeDetails(condText, extraction.Joins, null, null, false, null, null),
-                Span: span,
-                IsNoise: false));
+                Span: span));
 
-            var brkId = AddSimpleNode(FlowNodeKind.Other, "EXIT LOOP", "Break out of loop", parentGroupId, span, isNoise: false);
+            var brkId = AddSimpleNode(FlowNodeKind.Other, "EXIT LOOP", "Break out of loop", parentGroupId, span);
             AddEdge(ifId, brkId, FlowEdgeKind.TrueBranch, "Exit");
             loopCtx?.BreakExits.Add(new FlowExit(brkId, FlowEdgeKind.BreakExit, "Break"));
 
             return new BuildResult(ifId, [new FlowExit(ifId, FlowEdgeKind.FalseBranch, "Continue")]);
         }
 
-        var id = AddSimpleNode(FlowNodeKind.Other, slice[0].Value.ToUpperInvariant(), "Exit loop", parentGroupId, span, isNoise: false);
+        var id = AddSimpleNode(FlowNodeKind.Other, slice[0].Value.ToUpperInvariant(), "Exit loop", parentGroupId, span);
         loopCtx?.BreakExits.Add(new FlowExit(id, FlowEdgeKind.BreakExit, "Break"));
         return new BuildResult(id, []);
     }
@@ -1363,7 +1340,7 @@ internal sealed class ProceduralFlowParserBase
     {
         var slice = ConsumeToSemicolon(tokens, ref pos);
         var span = SpanFromSlice(slice);
-        var id = AddSimpleNode(FlowNodeKind.Other, slice[0].Value.ToUpperInvariant(), "Next loop iteration", parentGroupId, span, isNoise: false);
+        var id = AddSimpleNode(FlowNodeKind.Other, slice[0].Value.ToUpperInvariant(), "Next loop iteration", parentGroupId, span);
         if (loopCtx is not null)
         {
             AddEdge(id, loopCtx.ConditionNodeId, FlowEdgeKind.LoopBack, "Continue");
@@ -1392,10 +1369,9 @@ internal sealed class ProceduralFlowParserBase
         }
 
         var leadingComment = ClaimLeadingComment(span.StartLine);
-        var first = slice[0];
         var extraction = ProceduralDmlExtractor.Extract(slice, inTriggerContext);
 
-        var (kind, label, subtitle, execTarget, isDynamicSql, isNoise, terminates) = ClassifyLeaf(slice, snippet, extraction);
+        var (kind, label, subtitle, execTarget, isDynamicSql, terminates) = ClassifyLeaf(slice, snippet, extraction);
 
         var nodeId = $"n_{++_nodeSeq}";
         _nodes.Add(new FlowNode(
@@ -1419,8 +1395,7 @@ internal sealed class ProceduralFlowParserBase
                 JoinRelations: extraction.JoinRelations,
                 SelectedColumns: extraction.SelectedColumns,
                 TableSelectedColumns: extraction.SelectedColumnsByTable),
-            Span: span,
-            IsNoise: isNoise));
+            Span: span));
 
         if (terminates)
         {
@@ -1431,7 +1406,7 @@ internal sealed class ProceduralFlowParserBase
         return new BuildResult(nodeId, [new FlowExit(nodeId, FlowEdgeKind.Sequential, null)]);
     }
 
-    private static (FlowNodeKind Kind, string Label, string? Subtitle, string? ExecTarget, bool IsDyn, bool IsNoise, bool Terminates) ClassifyLeaf(
+    private static (FlowNodeKind Kind, string Label, string? Subtitle, string? ExecTarget, bool IsDyn, bool Terminates) ClassifyLeaf(
         List<SqlToken> slice,
         string snippet,
         ProceduralDmlExtractor.ExtractionResult extraction)
@@ -1440,19 +1415,19 @@ internal sealed class ProceduralFlowParserBase
 
         if (first.IsKeyword("INSERT") || first.IsKeyword("REPLACE"))
         {
-            return (FlowNodeKind.Insert, extraction.TargetTable?.TableName ?? "INSERT", BuildSourceSummary(extraction), null, false, false, false);
+            return (FlowNodeKind.Insert, extraction.TargetTable?.TableName ?? "INSERT", BuildSourceSummary(extraction), null, false, false);
         }
         if (first.IsKeyword("UPDATE"))
         {
-            return (FlowNodeKind.Update, extraction.TargetTable?.TableName ?? "UPDATE", BuildSourceSummary(extraction), null, false, false, false);
+            return (FlowNodeKind.Update, extraction.TargetTable?.TableName ?? "UPDATE", BuildSourceSummary(extraction), null, false, false);
         }
         if (first.IsKeyword("DELETE"))
         {
-            return (FlowNodeKind.Delete, extraction.TargetTable?.TableName ?? "DELETE", BuildSourceSummary(extraction), null, false, false, false);
+            return (FlowNodeKind.Delete, extraction.TargetTable?.TableName ?? "DELETE", BuildSourceSummary(extraction), null, false, false);
         }
         if (first.IsKeyword("MERGE"))
         {
-            return (FlowNodeKind.Merge, extraction.TargetTable?.TableName ?? "MERGE", BuildSourceSummary(extraction), null, false, false, false);
+            return (FlowNodeKind.Merge, extraction.TargetTable?.TableName ?? "MERGE", BuildSourceSummary(extraction), null, false, false);
         }
         if (first.IsKeyword("WITH"))
         {
@@ -1464,16 +1439,16 @@ internal sealed class ProceduralFlowParserBase
                 TableOperation.Merge => FlowNodeKind.Merge,
                 _ => FlowNodeKind.Select
             };
-            return (opKind, extraction.TargetTable?.TableName ?? "WITH CTE", Collapse(snippet, 75), null, false, false, false);
+            return (opKind, extraction.TargetTable?.TableName ?? "WITH CTE", Collapse(snippet, 75), null, false, false);
         }
         if (first.IsKeyword("SELECT"))
         {
-            return (FlowNodeKind.Select, extraction.Tables.FirstOrDefault()?.TableName ?? "SELECT", Collapse(snippet, 75), null, false, false, false);
+            return (FlowNodeKind.Select, extraction.Tables.FirstOrDefault()?.TableName ?? "SELECT", Collapse(snippet, 75), null, false, false);
         }
         if (first.IsKeyword("CALL") || first.IsKeyword("PERFORM") || first.IsKeyword("EXEC"))
         {
             var target = ReadQualifiedCallName(slice, 1);
-            return (FlowNodeKind.Exec, target ?? first.Value.ToUpperInvariant(), "Stored Routine call", target, false, false, false);
+            return (FlowNodeKind.Exec, target ?? first.Value.ToUpperInvariant(), "Stored Routine call", target, false, false);
         }
         if (first.IsKeyword("EXECUTE"))
         {
@@ -1481,44 +1456,44 @@ internal sealed class ProceduralFlowParserBase
                         slice.Any(t => t.Kind is SqlTokenKind.StringLiteral or SqlTokenKind.DollarQuoted) ||
                         slice.Any(t => t.IsKeyword("FORMAT"));
             var target = isDyn ? "EXECUTE IMMEDIATE / Dynamic SQL" : ReadQualifiedCallName(slice, 1);
-            return (FlowNodeKind.Exec, target ?? "EXECUTE", isDyn ? "Dynamic SQL execution" : "Execute statement", target, isDyn, false, false);
+            return (FlowNodeKind.Exec, target ?? "EXECUTE", isDyn ? "Dynamic SQL execution" : "Execute statement", target, isDyn, false);
         }
         if (first.IsKeyword("RAISE"))
         {
             if (slice.Count > 1 && slice[1].IsKeyword("NOTICE"))
             {
-                return (FlowNodeKind.Print, "RAISE NOTICE", Collapse(snippet, 75), null, false, true, false);
+                return (FlowNodeKind.Print, "RAISE NOTICE", Collapse(snippet, 75), null, false, false);
             }
-            return (FlowNodeKind.Throw, "RAISE EXCEPTION", Collapse(snippet, 75), null, false, false, true);
+            return (FlowNodeKind.Throw, "RAISE EXCEPTION", Collapse(snippet, 75), null, false, true);
         }
         if (first.IsKeyword("SIGNAL") || first.IsKeyword("RESIGNAL") || first.IsKeyword("RAISE_APPLICATION_ERROR"))
         {
-            return (FlowNodeKind.Throw, first.Value.ToUpperInvariant(), Collapse(snippet, 75), null, false, false, true);
+            return (FlowNodeKind.Throw, first.Value.ToUpperInvariant(), Collapse(snippet, 75), null, false, true);
         }
         if (first.IsKeyword("DBMS_OUTPUT"))
         {
-            return (FlowNodeKind.Print, "DBMS_OUTPUT", Collapse(snippet, 75), null, false, true, false);
+            return (FlowNodeKind.Print, "DBMS_OUTPUT", Collapse(snippet, 75), null, false, false);
         }
         if (first.IsKeyword("SET") || (slice.Count >= 2 && slice[1].IsSymbol(":=")))
         {
             var target = first.Value;
-            return (FlowNodeKind.Set, $"SET {target}", Collapse(snippet, 75), null, false, true, false);
+            return (FlowNodeKind.Set, $"SET {target}", Collapse(snippet, 75), null, false, false);
         }
         if (first.IsKeyword("DECLARE"))
         {
-            return (FlowNodeKind.Declare, "DECLARE", Collapse(snippet, 75), null, false, true, false);
+            return (FlowNodeKind.Declare, "DECLARE", Collapse(snippet, 75), null, false, false);
         }
         if (first.IsKeyword("COMMIT") || first.IsKeyword("ROLLBACK") || first.IsKeyword("START") || first.IsKeyword("SAVEPOINT"))
         {
-            return (FlowNodeKind.Transaction, Collapse(snippet, 40), null, null, false, false, false);
+            return (FlowNodeKind.Transaction, Collapse(snippet, 40), null, null, false, false);
         }
         if (first.IsKeyword("CREATE") || first.IsKeyword("ALTER") || first.IsKeyword("DROP") || first.IsKeyword("TRUNCATE"))
         {
-            return (FlowNodeKind.Ddl, extraction.TargetTable?.TableName ?? Collapse(snippet, 50), "DDL Operation", null, false, false, false);
+            return (FlowNodeKind.Ddl, extraction.TargetTable?.TableName ?? Collapse(snippet, 50), "DDL Operation", null, false, false);
         }
         if (first.IsKeyword("OPEN") || first.IsKeyword("FETCH") || first.IsKeyword("CLOSE"))
         {
-            return (FlowNodeKind.Cursor, Collapse(snippet, 45), "Cursor operation", null, false, false, false);
+            return (FlowNodeKind.Cursor, Collapse(snippet, 45), "Cursor operation", null, false, false);
         }
 
         // Oracle bare procedure call: proc_name(...) or pkg.proc_name(...)
@@ -1527,11 +1502,11 @@ internal sealed class ProceduralFlowParserBase
             var callName = ReadQualifiedCallName(slice, 0);
             if (!string.IsNullOrEmpty(callName))
             {
-                return (FlowNodeKind.Exec, callName, "Procedure call", callName, false, false, false);
+                return (FlowNodeKind.Exec, callName, "Procedure call", callName, false, false);
             }
         }
 
-        return (FlowNodeKind.Other, Collapse(snippet, 45), Collapse(snippet, 75), null, false, false, false);
+        return (FlowNodeKind.Other, Collapse(snippet, 45), Collapse(snippet, 75), null, false, false);
     }
 
     private static string? ReadQualifiedCallName(List<SqlToken> slice, int startIdx)
@@ -1849,8 +1824,7 @@ internal sealed class ProceduralFlowParserBase
                 SqlSnippet: SliceSql(block.Span, 500),
                 LeadingComment: null,
                 Details: null,
-                Span: block.Span,
-                IsNoise: true));
+                Span: block.Span));
             emitted.Add(nodeId);
         }
         return emitted;
@@ -1859,19 +1833,19 @@ internal sealed class ProceduralFlowParserBase
     private string AddTerminalNode(FlowNodeKind kind, string label, string? subtitle, SourceSpan span)
     {
         var id = $"n_{++_nodeSeq}";
-        _nodes.Add(new FlowNode(id, kind, label, subtitle, null, null, Array.Empty<TableReference>(), label, null, null, span, false));
+        _nodes.Add(new FlowNode(id, kind, label, subtitle, null, null, Array.Empty<TableReference>(), label, null, null, span));
         return id;
     }
 
     private void AddEndNodeWithId(string id, string label, SourceSpan span)
     {
-        _nodes.Add(new FlowNode(id, FlowNodeKind.End, label, null, null, null, Array.Empty<TableReference>(), "END", null, null, span, false));
+        _nodes.Add(new FlowNode(id, FlowNodeKind.End, label, null, null, null, Array.Empty<TableReference>(), "END", null, null, span));
     }
 
-    private string AddSimpleNode(FlowNodeKind kind, string label, string? subtitle, string? parentGroupId, SourceSpan span, bool isNoise)
+    private string AddSimpleNode(FlowNodeKind kind, string label, string? subtitle, string? parentGroupId, SourceSpan span)
     {
         var id = $"n_{++_nodeSeq}";
-        _nodes.Add(new FlowNode(id, kind, label, subtitle, parentGroupId, null, Array.Empty<TableReference>(), SliceSql(span, 200), ClaimLeadingComment(span.StartLine), null, span, isNoise));
+        _nodes.Add(new FlowNode(id, kind, label, subtitle, parentGroupId, null, Array.Empty<TableReference>(), SliceSql(span, 200), ClaimLeadingComment(span.StartLine), null, span));
         return id;
     }
 
