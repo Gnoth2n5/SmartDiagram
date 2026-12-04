@@ -1111,4 +1111,123 @@ END;`;
 
     await expect(page.locator('[data-testid="join-table"][data-table-name="co_employees"] [data-testid="join-dml-badge"]')).toContainText('DEL TARGET');
   });
+
+  test('21 - Standalone PostgreSQL CTE pipeline renders Flow DAG, CTE Lineage & per-CTE Joins', async ({
+    page,
+  }) => {
+    const pgCteSql = `with inner_data as (
+  select distinct
+    e.plant,
+    e.packingno as asn,
+    e.exportno,
+    a.hawb,
+    case when e.plant = ANY(string_to_array(lac.configvalue , ',')) and efc.newforwarder is not null then ec1.abbreviatename else ec.abbreviatename end as fwdname
+  from lmdn e
+  left join eppackhead c
+    on c.plant = e.plant and c.packingno = e.packingno and coalesce(c.exportno,'*') = coalesce(e.exportno,'*')
+  left join epexport a
+    on a.plant = c.plant and a.exportno = c.exportno
+  left join epforwarderchangelog efc on efc.plant = e.plant and efc.dn = e.dn
+  left join lmcontact ec on e.forwarder = ec.code and ec."type" = '2'
+  left join lmcontact ec1 on efc.newforwarder = ec1.code and ec1."type" = '2'
+  left join lmapconfig lac on lac.configkey = 'ROSA_PLANT'
+),
+main_data as (
+  select plant, asn, exportno, (string_agg(fwdname, ',' order by fwdname)::varchar) as fwdname
+  from inner_data
+  group by plant, asn, exportno
+),
+pack_by_dim as (
+  select a.plant, a.packingno, a.length || '*' || a.width as dim, count(distinct a.seq) as num, sum(coalesce(b.shipqty, 0)) as qty
+  from (select * from eppackingpackage where tier = 1) a
+  join (
+    select plant, packingno, seq, parentseq, sum(shipqty) as shipqty
+    from eppackingpackage
+    where tier = 2
+    group by plant, packingno, seq, parentseq
+  ) b on a.plant = b.plant and a.packingno = b.packingno and a.seq = b.parentseq
+  group by a.plant, a.packingno, a.seq, a.length, a.width
+),
+pack_info as (
+  select plant, packingno, string_agg(dim || '*' || num::text, E'\\r\\n' order by dim) as dim, sum(qty) as qty
+  from pack_by_dim
+  group by plant, packingno
+),
+rawdata as (
+  select
+    row_number() over (order by m.exportno, m.asn) as row_num,
+    m.plant,
+    m.asn,
+    coalesce(pi.qty, 0) as qty,
+    array_to_string(array(select distinct v from unnest(string_to_array(m.fwdname, ',')) as v order by v), ',') as fwdname
+  from main_data m
+  left join pack_info pi on m.plant = pi.plant and m.asn = pi.packingno
+)
+select row_num, plant, asn, qty, fwdname
+from rawdata
+where asn is not null`;
+
+    await page.goto('/');
+    await setWorkspaceTabs(page, [
+      { fileId: 'tab-pg-cte', fileName: 'postgre_cte_block.sql', dialect: 'tsql', sql: pgCteSql },
+    ]);
+    await expect(page.getByTestId('btn-detect-dialect')).toBeVisible({ timeout: 10000 });
+
+    // Click Auto dialect detection -> switches to PostgreSQL and parses 5 CTEs + Final SELECT cleanly
+    await page.getByTestId('btn-detect-dialect').click();
+    await expect(page.getByTestId('dialect-select')).toHaveValue('pgsql', { timeout: 10000 });
+    await expect(page.getByTestId('diagnostics-banner')).toHaveCount(0);
+
+    await expect(page.locator('[data-testid="flow-node"]', { hasText: 'CTE inner_data' })).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('[data-testid="flow-node"]', { hasText: 'CTE main_data' })).toBeVisible();
+    await expect(page.locator('[data-testid="flow-node"]', { hasText: 'CTE pack_by_dim' })).toBeVisible();
+    await expect(page.locator('[data-testid="flow-node"]', { hasText: 'CTE rawdata' })).toBeVisible();
+    await expect(page.locator('[data-testid="flow-node"]', { hasText: 'Final SELECT' })).toBeVisible();
+    await page.getByTestId('btn-fit-view').click();
+    await page.waitForTimeout(350);
+
+    await page.screenshot({
+      path: path.join(SCREENSHOTS_DIR, '21-pgsql-cte-flow.png'),
+      fullPage: false,
+    });
+
+    // Switch to Lineage -> verifies CTE Pipeline cluster & CTE badges, and NO phantom 'unnest' table
+    await page.getByTestId('view-lineage').click();
+    await expect(page.locator('[data-testid="lineage-cluster"][data-cluster-name="CTE Pipeline"]')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('[data-testid="lineage-table"] [data-testid="cte-badge"]').first()).toBeVisible();
+    await expect(page.locator('[data-testid="lineage-table"][data-table-name="unnest"]')).toHaveCount(0);
+    await page.getByTestId('btn-fit-view').click();
+    await page.waitForTimeout(350);
+
+    await page.screenshot({
+      path: path.join(SCREENSHOTS_DIR, '21-pgsql-cte-lineage.png'),
+      fullPage: false,
+    });
+
+    // Back to Flow -> select CTE rawdata -> click View Joins -> verifies CTE cards + CTE OUTPUT
+    await page.getByTestId('view-execution').click();
+    await expect(page.locator('[data-testid="flow-node"]', { hasText: 'CTE rawdata' })).toBeVisible({ timeout: 10000 });
+    await page.locator('[data-testid="flow-node"]', { hasText: 'CTE rawdata' }).first().click();
+    await page.getByTestId('btn-inspect-node-joins').click();
+    await page.waitForTimeout(450);
+
+    await expect(page.locator('[data-testid="join-table"][data-table-name="main_data"] [data-testid="join-cte-badge"]')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('[data-testid="join-view-output"][data-operation-kind="cte"]')).toBeVisible();
+
+    // Switch Joins selector to CTE pack_by_dim -> verify self-join renders 2 cards of eppackingpackage
+    const branchSelect = page.getByTestId('join-branch-select');
+    const packVal = await branchSelect.locator('option', { hasText: 'CTE pack_by_dim' }).getAttribute('value');
+    expect(packVal).toBeTruthy();
+    await branchSelect.selectOption(packVal!);
+    await page.waitForTimeout(450);
+
+    await expect(page.locator('[data-testid="join-table"][data-table-name="eppackingpackage"]')).toHaveCount(2);
+    await page.getByTestId('btn-fit-view').click();
+    await page.waitForTimeout(350);
+
+    await page.screenshot({
+      path: path.join(SCREENSHOTS_DIR, '21-pgsql-cte-joins.png'),
+      fullPage: false,
+    });
+  });
 });

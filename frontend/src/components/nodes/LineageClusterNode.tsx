@@ -1,5 +1,5 @@
 import type { NodeProps } from '@xyflow/react';
-import { Database, HardDrive, Server } from 'lucide-react';
+import { Database, HardDrive, Layers, Server } from 'lucide-react';
 import type { LineageNodeData } from '../../layout/lineageLayout';
 
 export function LineageClusterNode({ data }: NodeProps) {
@@ -7,7 +7,8 @@ export function LineageClusterNode({ data }: NodeProps) {
   const { cluster } = payload;
 
   const isLocal = cluster.kind === 'local';
-  const Icon = isLocal ? HardDrive : cluster.kind === 'server' ? Server : Database;
+  const isCte = cluster.kind === 'cte';
+  const Icon = isLocal ? HardDrive : isCte ? Layers : cluster.kind === 'server' ? Server : Database;
 
   return (
     <div
@@ -17,7 +18,9 @@ export function LineageClusterNode({ data }: NodeProps) {
         'w-full h-full rounded-xl border-2 flex flex-col overflow-hidden',
         isLocal
           ? 'border-cyan-500/45 bg-cyan-950/15'
-          : 'border-indigo-500/50 bg-indigo-950/15',
+          : isCte
+            ? 'border-violet-500/50 bg-violet-950/15'
+            : 'border-indigo-500/50 bg-indigo-950/15',
       ].join(' ')}
     >
       <div
@@ -25,7 +28,9 @@ export function LineageClusterNode({ data }: NodeProps) {
           'pointer-events-auto px-3 py-2 border-b flex items-center justify-between gap-2 text-xs font-semibold',
           isLocal
             ? 'bg-cyan-950/70 border-cyan-500/35 text-cyan-200'
-            : 'bg-indigo-950/70 border-indigo-500/35 text-indigo-200',
+            : isCte
+              ? 'bg-violet-950/70 border-violet-500/35 text-violet-200'
+              : 'bg-indigo-950/70 border-indigo-500/35 text-indigo-200',
         ].join(' ')}
       >
         <div className="flex items-center gap-1.5 min-w-0">
@@ -33,7 +38,7 @@ export function LineageClusterNode({ data }: NodeProps) {
           <span className="truncate">{cluster.name}</span>
         </div>
         <span className="text-[10px] font-mono opacity-80 shrink-0">
-          {cluster.tableCount} tbl
+          {cluster.tableCount} {isCte ? 'CTE' : 'tbl'}
         </span>
       </div>
     </div>

@@ -19,6 +19,9 @@ public sealed partial class SqlParserRegistry
         ["PACKAGE BODY", "DBMS_OUTPUT", "EXECUTE IMMEDIATE", ":NEW.", ":OLD.", "RAISE_APPLICATION_ERROR", "(+)"],
         StringComparison.OrdinalIgnoreCase);
 
+    [GeneratedRegex(@"::\s*(?:varchar|text|int(?:2|4|8)?|integer|bigint|smallint|numeric|decimal|real|double|boolean|bool|date|timestamp|jsonb?|uuid|char)\b|\b(?:string_to_array|array_to_string|unnest|generate_series|jsonb_array_elements|json_array_elements)\s*\(|\bstring_agg\s*\(\s*distinct\b|\bILIKE\b|=\s*ANY\s*\(", RegexOptions.IgnoreCase)]
+    private static partial Regex PgSqlKeywordRegex();
+
     [GeneratedRegex(@"\b(?:DECODE|NVL)\s*\(|\b(?:SYSDATE|VARCHAR2)\b|\bFROM\s+DUAL\b", RegexOptions.IgnoreCase)]
     private static partial Regex OracleKeywordRegex();
 
@@ -50,7 +53,7 @@ public sealed partial class SqlParserRegistry
         }
 
         var span = sql.AsSpan();
-        if (span.ContainsAny(PgSqlHints)) return "pgsql";
+        if (span.ContainsAny(PgSqlHints) || PgSqlKeywordRegex().IsMatch(sql)) return "pgsql";
         if (span.ContainsAny(MySqlHints)) return "mysql";
         if (span.ContainsAny(OracleHints) || OracleKeywordRegex().IsMatch(sql)) return "oracle";
         return "tsql";

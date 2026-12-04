@@ -1,5 +1,5 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { Eye, Filter, KeyRound, Sparkles, Table2 } from 'lucide-react';
+import { Eye, Filter, KeyRound, Layers, Sparkles, Table2 } from 'lucide-react';
 import {
   JOIN_MAX_VISIBLE_KEYS,
   JOIN_MAX_VISIBLE_SEL,
@@ -66,7 +66,9 @@ export function JoinTableNode({ data, selected }: NodeProps) {
           ? 'bg-slate-900/80 border-purple-500/45'
           : dmlMeta
             ? `bg-slate-900/95 ${dmlMeta.border}`
-            : 'bg-slate-900/95 border-slate-700',
+            : table.isCte
+              ? 'bg-slate-900/95 border-violet-500/50'
+              : 'bg-slate-900/95 border-slate-700',
         selected || isFocused ? 'ring-2 ring-amber-400 border-amber-400' : '',
         isDimmed ? 'opacity-20' : '',
       ].join(' ')}
@@ -106,6 +108,8 @@ export function JoinTableNode({ data, selected }: NodeProps) {
         <div className="flex items-center gap-1.5 min-w-0">
           {isFilterOnly ? (
             <Filter className="w-3.5 h-3.5 text-purple-300 shrink-0" />
+          ) : table.isCte ? (
+            <Layers className="w-3.5 h-3.5 text-violet-300 shrink-0" />
           ) : (
             <Table2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
           )}
@@ -114,6 +118,14 @@ export function JoinTableNode({ data, selected }: NodeProps) {
           </span>
         </div>
         <div className="flex items-center gap-1 shrink-0">
+          {table.isCte && (
+            <span
+              data-testid="join-cte-badge"
+              className="px-1 py-0.2 rounded border bg-violet-500/20 text-violet-200 border-violet-400/40 text-[8px] font-bold"
+            >
+              CTE
+            </span>
+          )}
           {dmlMeta && (
             <span
               data-testid="join-dml-badge"

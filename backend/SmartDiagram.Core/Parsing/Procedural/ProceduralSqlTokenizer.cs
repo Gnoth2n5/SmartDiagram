@@ -128,10 +128,12 @@ internal sealed class ProceduralSqlTokenizer
                 }
             }
 
-            if (ch == '\'')
+            var isEscapeString = (ch == 'E' || ch == 'e') && i + 1 < len && sql[i + 1] == '\'';
+            if (ch == '\'' || isEscapeString)
             {
                 var start = i; var sl = line; var sc = col;
                 var sb = new StringBuilder();
+                if (isEscapeString) Advance(1);
                 Advance(1);
                 while (i < len)
                 {

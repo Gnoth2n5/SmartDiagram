@@ -155,7 +155,7 @@ export interface ParseMetrics {
   tableCount: number;
 }
 
-export type LineageClusterKind = 'local' | 'server' | 'database';
+export type LineageClusterKind = 'local' | 'server' | 'database' | 'cte';
 
 export interface LineageCluster {
   id: string;
@@ -178,6 +178,7 @@ export interface LineageTableNode {
   isVirtualTriggerTable: boolean;
   selfOperations?: TableOperation[];
   isView?: boolean;
+  isCte?: boolean;
 }
 
 export type LineageEdgeKind = 'direct' | 'variableData' | 'conditionGuard';
@@ -258,6 +259,7 @@ export interface JoinTableNode {
   selectedColumnMappings?: TableSelectedColumn[] | null;
   branchIds?: string[] | null;
   dmlOperations?: string[] | null;
+  isCte?: boolean;
 }
 
 export interface JoinGraphEdge {

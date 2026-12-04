@@ -1,5 +1,5 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { ArrowRightFromLine, Database, Eye, PencilLine, Sparkles, Trash2 } from 'lucide-react';
+import { ArrowRightFromLine, Database, Eye, Layers, PencilLine, Sparkles, Trash2 } from 'lucide-react';
 import { PROJ_MAX_VISIBLE_COLS, type JoinViewOutputNodeData } from '../../layout/joinsLayout';
 
 function getOpTheme(opKind?: string | null) {
@@ -55,6 +55,19 @@ function getOpTheme(opKind?: string | null) {
         label: 'MERGE',
         Icon: Database,
         iconCls: 'text-teal-300',
+      };
+    case 'cte':
+      return {
+        border: 'border-violet-500/55',
+        headerBg: 'bg-violet-950/60 hover:bg-violet-950/85 border-violet-500/35',
+        titleText: 'text-violet-100',
+        badge: 'bg-violet-500/20 text-violet-200 border-violet-400/40',
+        hintText: 'text-violet-300/80',
+        activeRow: 'bg-violet-500/25 text-violet-100 ring-1 ring-violet-400/60',
+        handle: '!bg-violet-400',
+        label: 'CTE OUTPUT',
+        Icon: Layers,
+        iconCls: 'text-violet-300',
       };
     default:
       return {

@@ -184,12 +184,22 @@ internal static class ProceduralDmlExtractor
         }
         else
         {
+            if (tokens[0].IsKeyword("WITH") && verbIdx > 0)
+            {
+                AnalyzeWithCteBodies(tokens, verbIdx, cteNames, inTriggerContext, branchId, tables, seenKeyIndexes, joins, joinRelations, selectedColumnsByTable);
+            }
             var scope = AnalyzeQueryScope(
                 tokens, verbIdx, cteNames, inTriggerContext, isFilterSubquery: false, branchId,
                 tables, seenKeyIndexes, joins, joinRelations, selectedColumnsByTable,
                 updateAliasMap: null, externalDerivedAnchors, externalDerivedProjections);
             topProjections = scope.FirstBranchProjections;
             primaryAnchor = scope.PrimaryAnchor;
+        }
+
+        if (tokens[0].IsKeyword("WITH") && verbIdx > 0 &&
+            (first.IsKeyword("INSERT") || first.IsKeyword("REPLACE") || first.IsKeyword("UPDATE") || first.IsKeyword("DELETE") || first.IsKeyword("MERGE")))
+        {
+            AnalyzeWithCteBodies(tokens, verbIdx, cteNames, inTriggerContext, branchId, tables, seenKeyIndexes, joins, joinRelations, selectedColumnsByTable);
         }
 
         if (inTriggerContext)
@@ -375,6 +385,7 @@ internal static class ProceduralDmlExtractor
                 if (subResult.IsMultiTableOrUnion) baseTableCount += 2;
                 else if (subResult.PrimaryAnchor is not null) baseTableCount++;
 
+                TableReference? returnAnchor = subResult.PrimaryAnchor;
                 if (!string.IsNullOrWhiteSpace(derivedAlias))
                 {
                     if (subResult.PrimaryAnchor is { } anchor)
@@ -385,7 +396,8 @@ internal static class ProceduralDmlExtractor
                             ? anchor
                             : anchor with { Alias = derivedAlias };
                         localAliases[derivedAlias] = boundAnchor;
-                        branchAnchor ??= anchor;
+                        returnAnchor = subResult.IsMultiTableOrUnion ? anchor : boundAnchor;
+                        branchAnchor ??= returnAnchor;
                     }
                     if (subResult.FirstBranchProjections.Count > 0)
                     {
@@ -402,11 +414,29 @@ internal static class ProceduralDmlExtractor
                     branchAnchor ??= subResult.PrimaryAnchor;
                 }
 
-                return subResult.PrimaryAnchor;
+                return returnAnchor;
             }
 
             var parsed = ReadTableName(branch, cur, TableOperation.Read, cteNames, inTriggerContext);
-            if (parsed is null) return null;
+            if (parsed is null)
+            {
+                // Skip table-valued functions like FROM unnest(...) AS v without registering them as DB tables
+                if (branch[cur].IsIdentOrWord)
+                {
+                    var probe = cur + 1;
+                    while (probe + 1 < branch.Count && branch[probe].IsSymbol(".") && branch[probe + 1].IsIdentOrWord) probe += 2;
+                    if (probe < branch.Count && branch[probe].IsSymbol("("))
+                    {
+                        var tvfClose = FindMatchingParen(branch, probe);
+                        if (tvfClose > probe)
+                        {
+                            cur = tvfClose + 1;
+                            ReadOptionalAlias(branch, ref cur);
+                        }
+                    }
+                }
+                return null;
+            }
 
             var tblRef = parsed.Value.Ref;
             RegisterBaseTable(tblRef);
@@ -448,7 +478,7 @@ internal static class ProceduralDmlExtractor
 
                     if (cur < branch.Count && branch[cur].IsKeyword("ON"))
                     {
-                        ExtractExplicitOnJoin(branch, cur, tok.Line, joinedTbl, joinKind, isFilterSubquery, branchId, localAliases, joinRelations);
+                        ExtractExplicitOnJoin(branch, cur, tok.Line, joinedTbl, prevAnchorTable, joinKind, isFilterSubquery, branchId, localAliases, joinRelations);
                     }
                     else if (cur + 2 < branch.Count && branch[cur].IsKeyword("USING") && branch[cur + 1].IsSymbol("(") &&
                              prevAnchorTable is not null &&
@@ -825,6 +855,7 @@ internal static class ProceduralDmlExtractor
         int onIdx,
         int line,
         TableReference joinedTbl,
+        TableReference? prevAnchorTable,
         JoinEdgeKind joinKind,
         bool isFilterSubquery,
         string? branchId,
@@ -850,50 +881,157 @@ internal static class ProceduralDmlExtractor
             onEnd++;
         }
 
-        var byAnchor = new Dictionary<string, (TableReference Anchor, List<JoinColumnPair> Pairs)>(StringComparer.OrdinalIgnoreCase);
-        for (var k = onIdx + 1; k + 6 < onEnd; k++)
+        static bool SameTableIdentity(TableReference a, TableReference b)
         {
-            if (!branch[k].IsIdentOrWord || !branch[k + 1].IsSymbol(".") || !branch[k + 2].IsIdentOrWord) continue;
-            if (!branch[k + 3].IsSymbol("=")) continue;
-            if (!branch[k + 4].IsIdentOrWord || !branch[k + 5].IsSymbol(".") || !branch[k + 6].IsIdentOrWord) continue;
-
-            var lAlias = branch[k].Value;
-            var lCol = branch[k + 2].Value;
-            var rAlias = branch[k + 4].Value;
-            var rCol = branch[k + 6].Value;
-            if (!localAliases.TryGetValue(lAlias, out var lTbl) || !localAliases.TryGetValue(rAlias, out var rTbl)) continue;
-
-            TableReference? anchor = null;
-            var aCol = string.Empty;
-            var jCol = string.Empty;
-            if (string.Equals(rTbl.FullName, joinedTbl.FullName, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(lTbl.FullName, joinedTbl.FullName, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(a.FullName, b.FullName, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.IsNullOrWhiteSpace(a.Alias) && !string.IsNullOrWhiteSpace(b.Alias))
             {
-                anchor = lTbl; aCol = lCol; jCol = rCol;
+                return string.Equals(a.Alias, b.Alias, StringComparison.OrdinalIgnoreCase);
             }
-            else if (string.Equals(lTbl.FullName, joinedTbl.FullName, StringComparison.OrdinalIgnoreCase) &&
-                     !string.Equals(rTbl.FullName, joinedTbl.FullName, StringComparison.OrdinalIgnoreCase))
-            {
-                anchor = rTbl; aCol = rCol; jCol = lCol;
-            }
-            if (anchor is null) continue;
-
-            if (!byAnchor.TryGetValue(anchor.FullName, out var grp))
-            {
-                grp = (anchor, []);
-                byAnchor[anchor.FullName] = grp;
-            }
-            grp.Pairs.Add(new JoinColumnPair(aCol, jCol, branch[k].Line));
+            return true;
         }
 
-        foreach (var grp in byAnchor.Values)
+        static bool MatchesJoined(TableReference tbl, string alias, TableReference joined) =>
+            string.Equals(tbl.FullName, joined.FullName, StringComparison.OrdinalIgnoreCase) &&
+            (string.IsNullOrWhiteSpace(joined.Alias) || string.Equals(alias, joined.Alias, StringComparison.OrdinalIgnoreCase));
+
+        List<(string Alias, string Col, int Line)> ExtractRefsInRange(int start, int end)
         {
+            var refs = new List<(string Alias, string Col, int Line)>();
+            for (var k = start; k + 2 < end; k++)
+            {
+                if (branch[k].IsSymbol("("))
+                {
+                    var closeIdx = FindMatchingParen(branch, k);
+                    if (closeIdx > k && StartsWithSubquery(branch, k + 1, closeIdx))
+                    {
+                        k = closeIdx;
+                        continue;
+                    }
+                }
+
+                if (!branch[k].IsIdentOrWord || !branch[k + 1].IsSymbol(".") || !branch[k + 2].IsIdentOrWord) continue;
+                if (k > start && branch[k - 1].IsSymbol(".")) continue;
+                if (k + 3 < end && branch[k + 3].IsSymbol(".")) continue;
+
+                refs.Add((branch[k].Value, branch[k + 2].Value, branch[k].Line));
+            }
+            return refs;
+        }
+
+        var byAnchor = new Dictionary<string, (TableReference Anchor, TableReference Joined, List<JoinColumnPair> Pairs)>(StringComparer.OrdinalIgnoreCase);
+
+        // Split ON predicate into top-level conjunctive/disjunctive clauses so BOTH a.col = b.col
+        // and function-wrapped coalesce(c.exportno,'*') = coalesce(e.exportno,'*') match cleanly.
+        var clauseStart = onIdx + 1;
+        var pDepth = 0;
+        var seenBetween = false;
+        for (var idx = onIdx + 1; idx <= onEnd; idx++)
+        {
+            var atEnd = idx == onEnd;
+            if (!atEnd)
+            {
+                var tk = branch[idx];
+                if (tk.IsSymbol("(")) { pDepth++; continue; }
+                if (tk.IsSymbol(")")) { pDepth = Math.Max(0, pDepth - 1); continue; }
+                if (pDepth == 0 && tk.IsKeyword("BETWEEN")) { seenBetween = true; continue; }
+                if (pDepth != 0 || !(tk.IsKeyword("AND") || tk.IsKeyword("OR"))) continue;
+                if (tk.IsKeyword("AND") && seenBetween) { seenBetween = false; continue; }
+            }
+
+            // Find depth-0 '=' inside [clauseStart .. idx)
+            var eqDepth = 0;
+            var eqIdx = -1;
+            for (var k = clauseStart; k < idx; k++)
+            {
+                if (branch[k].IsSymbol("(")) eqDepth++;
+                else if (branch[k].IsSymbol(")")) eqDepth = Math.Max(0, eqDepth - 1);
+                else if (eqDepth == 0 && branch[k].IsSymbol("="))
+                {
+                    eqIdx = k;
+                    break;
+                }
+            }
+
+            if (eqIdx > clauseStart && eqIdx + 1 < idx)
+            {
+                var leftRefs = ExtractRefsInRange(clauseStart, eqIdx);
+                var rightRefs = ExtractRefsInRange(eqIdx + 1, idx);
+
+                if (leftRefs.Count > 0 && rightRefs.Count > 0)
+                {
+                    foreach (var lr in leftRefs)
+                    {
+                        if (!localAliases.TryGetValue(lr.Alias, out var lTbl)) continue;
+                        foreach (var rr in rightRefs)
+                        {
+                            if (!localAliases.TryGetValue(rr.Alias, out var rTbl)) continue;
+
+                            TableReference? anchor = null;
+                            TableReference? joinedWithAlias = null;
+                            var aCol = string.Empty;
+                            var jCol = string.Empty;
+
+                            if (MatchesJoined(rTbl, rr.Alias, joinedTbl) && !MatchesJoined(lTbl, lr.Alias, joinedTbl))
+                            {
+                                anchor = lTbl with { Alias = lr.Alias };
+                                joinedWithAlias = joinedTbl with { Alias = string.IsNullOrWhiteSpace(joinedTbl.Alias) ? rr.Alias : joinedTbl.Alias };
+                                aCol = lr.Col;
+                                jCol = rr.Col;
+                            }
+                            else if (MatchesJoined(lTbl, lr.Alias, joinedTbl) && !MatchesJoined(rTbl, rr.Alias, joinedTbl))
+                            {
+                                anchor = rTbl with { Alias = rr.Alias };
+                                joinedWithAlias = joinedTbl with { Alias = string.IsNullOrWhiteSpace(joinedTbl.Alias) ? lr.Alias : joinedTbl.Alias };
+                                aCol = rr.Col;
+                                jCol = lr.Col;
+                            }
+
+                            if (anchor is null || joinedWithAlias is null) continue;
+
+                            var anchorKey = $"{anchor.FullName}#{anchor.Alias}";
+                            if (!byAnchor.TryGetValue(anchorKey, out var grp))
+                            {
+                                grp = (anchor, joinedWithAlias, []);
+                                byAnchor[anchorKey] = grp;
+                            }
+                            if (!grp.Pairs.Any(p => string.Equals(p.LeftColumn, aCol, StringComparison.OrdinalIgnoreCase) &&
+                                                    string.Equals(p.RightColumn, jCol, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                grp.Pairs.Add(new JoinColumnPair(aCol, jCol, lr.Line));
+                            }
+                        }
+                    }
+                }
+            }
+
+            clauseStart = idx + 1;
+        }
+
+        if (byAnchor.Count > 0)
+        {
+            foreach (var grp in byAnchor.Values)
+            {
+                joinRelations.Add(new ExtractedJoinRelation(
+                    grp.Anchor,
+                    grp.Joined,
+                    joinKind,
+                    false,
+                    grp.Pairs,
+                    line,
+                    isFilterSubquery,
+                    branchId));
+            }
+        }
+        else if (prevAnchorTable is not null && !SameTableIdentity(prevAnchorTable, joinedTbl))
+        {
+            // Preserve constant-filtered JOINs (e.g. LEFT JOIN config lac ON lac.key = 'VAL')
             joinRelations.Add(new ExtractedJoinRelation(
-                grp.Anchor,
+                prevAnchorTable,
                 joinedTbl,
                 joinKind,
                 false,
-                grp.Pairs,
+                Array.Empty<JoinColumnPair>(),
                 line,
                 isFilterSubquery,
                 branchId));
@@ -996,7 +1134,46 @@ internal static class ProceduralDmlExtractor
         return result;
     }
 
-    private static int FindPrimaryVerbIndex(IReadOnlyList<SqlToken> tokens)
+    private static void AnalyzeWithCteBodies(
+        IReadOnlyList<SqlToken> tokens,
+        int verbIdx,
+        HashSet<string> cteNames,
+        bool inTriggerContext,
+        string? branchId,
+        List<TableReference> tables,
+        Dictionary<string, int> seenKeyIndexes,
+        List<string> joins,
+        List<ExtractedJoinRelation> joinRelations,
+        Dictionary<string, List<string>> selectedColumnsByTable)
+    {
+        var depth = 0;
+        for (var i = 1; i < verbIdx; i++)
+        {
+            if (tokens[i].IsSymbol("("))
+            {
+                if (depth == 0)
+                {
+                    var closeIdx = FindMatchingParen(tokens, i);
+                    if (closeIdx > i && closeIdx < verbIdx)
+                    {
+                        var cteBody = tokens.Skip(i + 1).Take(closeIdx - i - 1).ToList();
+                        AnalyzeQueryScope(
+                            cteBody, 0, cteNames, inTriggerContext, isFilterSubquery: false, branchId,
+                            tables, seenKeyIndexes, joins, joinRelations, selectedColumnsByTable, updateAliasMap: null);
+                        i = closeIdx;
+                        continue;
+                    }
+                }
+                depth++;
+            }
+            else if (tokens[i].IsSymbol(")"))
+            {
+                depth = Math.Max(0, depth - 1);
+            }
+        }
+    }
+
+    internal static int FindPrimaryVerbIndex(IReadOnlyList<SqlToken> tokens)
     {
         if (tokens.Count == 0 || !tokens[0].IsKeyword("WITH"))
         {
@@ -1259,6 +1436,11 @@ internal static class ProceduralDmlExtractor
         {
             parts.Add(tokens[idx + 1].Value);
             idx += 2;
+        }
+
+        if (operation == TableOperation.Read && idx < tokens.Count && tokens[idx].IsSymbol("("))
+        {
+            return null;
         }
 
         if (idx + 1 < tokens.Count && tokens[idx].IsSymbol("@") && tokens[idx + 1].IsIdentOrWord)
