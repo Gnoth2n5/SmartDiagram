@@ -223,6 +223,22 @@ export interface SelectedColumnInfo {
   sourceTable: string | null;
   sourceColumn: string | null;
   line: number;
+  sourceColumns?: string[] | null;
+  isComputed?: boolean;
+}
+
+export interface TableSelectedColumn {
+  sourceColumn: string;
+  outputName: string | null;
+  isComputed?: boolean;
+}
+
+export interface JoinBranchSummary {
+  id: string;
+  label: string;
+  startLine: number;
+  tableCount: number;
+  edgeCount: number;
 }
 
 export interface ViewProjectionSummary {
@@ -242,6 +258,9 @@ export interface JoinTableNode {
   joinColumns: string[];
   isView: boolean;
   selectedColumns?: string[] | null;
+  isFilterOnly?: boolean;
+  selectedColumnMappings?: TableSelectedColumn[] | null;
+  branchIds?: string[] | null;
 }
 
 export interface JoinGraphEdge {
@@ -252,12 +271,15 @@ export interface JoinGraphEdge {
   isOracleOuterPlus: boolean;
   columnPairs: JoinColumnPair[];
   lineNumbers: number[];
+  isFilterSubquery?: boolean;
+  branchIds?: string[] | null;
 }
 
 export interface JoinGraph {
   tables: JoinTableNode[];
   edges: JoinGraphEdge[];
   projections?: ViewProjectionSummary[] | null;
+  branches?: JoinBranchSummary[] | null;
 }
 
 export interface FlowGraphDocument {

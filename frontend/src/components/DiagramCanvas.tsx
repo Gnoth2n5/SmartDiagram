@@ -31,6 +31,8 @@ import { TerminalNode } from './nodes/TerminalNode';
 import { LineageClusterNode } from './nodes/LineageClusterNode';
 import { LineageTableNode } from './nodes/LineageTableNode';
 import { JoinTableNode } from './nodes/JoinTableNode';
+import { JoinViewOutputNode } from './nodes/JoinViewOutputNode';
+import { ElkRoutedEdge } from './edges/ElkRoutedEdge';
 
 const nodeTypes = {
   statement: StatementNode,
@@ -40,6 +42,11 @@ const nodeTypes = {
   lineageCluster: LineageClusterNode,
   lineageTable: LineageTableNode,
   joinTable: JoinTableNode,
+  joinViewOutput: JoinViewOutputNode,
+};
+
+const edgeTypes = {
+  elkRouted: ElkRoutedEdge,
 };
 
 type AnyNodeData = DiagramNodeData | LineageNodeData | JoinNodeData;
@@ -54,6 +61,9 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     breadcrumbStack,
     filters,
     showIndirectLineage,
+    showFilterJoinSubqueries,
+    selectedJoinBranchId,
+    highlightedProjectionCol,
     collapsedGroupIds,
     focusedEntity,
     selectedNodeId,
@@ -73,6 +83,10 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     selectJoinProjection,
     navigateBreadcrumb,
     toggleIndirectLineage,
+    toggleFilterJoinSubqueries,
+    setSelectedJoinBranchId,
+    setHighlightedProjectionCol,
+    requestJumpToLine,
   } = useDiagramStore();
 
   const { fitView } = useReactFlow();
@@ -152,12 +166,33 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
         return;
       }
 
-      void layoutJoinGraph(joinGraph, selectedJoinTableId, selectedJoinEdge?.id ?? null)
+      void layoutJoinGraph(joinGraph, selectedJoinTableId, selectedJoinEdge?.id ?? null, {
+        showFilterSubqueries: showFilterJoinSubqueries,
+        selectedBranchId: selectedJoinBranchId,
+        highlightedProjectionCol,
+        onOpenProjectionInspector: (proj) => selectJoinProjection(proj),
+        onSelectProjectionColumn: (proj, col) => {
+          if (col.sourceTable) {
+            const match = joinGraph.tables.find(
+              (t) => t.tableName.toLowerCase() === col.sourceTable!.toLowerCase()
+            );
+            if (match) {
+              selectJoinTable(match.id);
+              setHighlightedProjectionCol(col.outputName);
+              requestJumpToLine(col.line, col.line);
+              return;
+            }
+          }
+          selectJoinProjection(proj);
+          setHighlightedProjectionCol(col.outputName);
+          requestJumpToLine(col.line, col.line);
+        },
+      })
         .then(({ nodes, edges }) => {
           if (cancelled) return;
           setRfNodes(nodes as Node<AnyNodeData>[]);
           setRfEdges(edges);
-          const fitKey = `joins:${document?.objects[0]?.id ?? 'doc'}:${joinGraph.tables.length}:${joinGraph.edges.length}`;
+          const fitKey = `joins:${document?.objects[0]?.id ?? 'doc'}:${joinGraph.tables.length}:${joinGraph.edges.length}:${showFilterJoinSubqueries ? 'f1' : 'f0'}:${selectedJoinBranchId ?? 'all'}`;
           if (lastFittedKeyRef.current !== fitKey) {
             lastFittedKeyRef.current = fitKey;
             setLayoutSeq((s) => s + 1);
@@ -233,6 +268,9 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
     showIndirectLineage,
     selectedJoinTableId,
     selectedJoinEdge,
+    showFilterJoinSubqueries,
+    selectedJoinBranchId,
+    highlightedProjectionCol,
     filtered,
     collapsedGroupIds,
     focusedEntity,
@@ -324,6 +362,7 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
         nodes={displayNodes}
         edges={rfEdges}
         nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
         onNodeClick={(_, node) => {
           const data = node.data as AnyNodeData;
           if (data.itemType === 'lineageTable') {
@@ -332,6 +371,8 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
             selectLineageTable(null);
           } else if (data.itemType === 'joinTable') {
             selectJoinTable(node.id);
+          } else if (data.itemType === 'joinViewOutput') {
+            selectJoinProjection(data.projection);
           } else if (data.itemType === 'group') {
             selectGroup(node.id, true);
           } else {
@@ -366,7 +407,8 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
             if (!d) return '#334155';
             if (d.itemType === 'lineageCluster') return '#1e1b4b';
             if (d.itemType === 'lineageTable') return '#0ea5e9';
-            if (d.itemType === 'joinTable') return '#f59e0b';
+            if (d.itemType === 'joinTable') return d.table.isFilterOnly ? '#c084fc' : '#f59e0b';
+            if (d.itemType === 'joinViewOutput') return '#22d3ee';
             if (d.itemType === 'group') return '#1e293b';
             switch (d.flowNode.kind) {
               case 'insert':
@@ -430,32 +472,71 @@ export function DiagramCanvas({ fitTrigger }: { fitTrigger: number }) {
               )}
             </div>
           ) : (
-            <div className="px-2.5 py-1 rounded-md bg-slate-900/90 border border-slate-800 text-[11px] text-slate-300 flex items-center gap-3 shadow">
+            <div className="px-2.5 py-1 rounded-md bg-slate-900/90 border border-slate-800 text-[11px] text-slate-300 flex flex-wrap items-center gap-2.5 shadow">
               <span className="font-semibold text-amber-300">Join Graph</span>
               <span className="text-sky-300">─── INNER</span>
-              <span className="text-amber-300">┄┄ LEFT (+) / RIGHT</span>
-              <span className="text-purple-300">┄┄ FULL</span>
-              {document?.joinGraph?.projections && document.joinGraph.projections.length > 0 && (() => {
-                const proj = document.joinGraph.projections[0];
-                const active = selectedJoinProjection?.viewName === proj.viewName;
+              <span className="text-amber-300">┄┄ LEFT (+)</span>
+              {(() => {
+                const jg = document?.joinGraph;
+                if (!jg) return null;
+                const filterEdgeCount = jg.edges.filter((e) => e.isFilterSubquery).length;
+                const branches = jg.branches ?? [];
+                const proj = jg.projections?.[0] ?? null;
+                const activeProj = proj && selectedJoinProjection?.viewName === proj.viewName;
                 return (
-                  <button
-                    type="button"
-                    data-testid="btn-view-projection"
-                    onClick={() => selectJoinProjection(active ? null : proj)}
-                    title={`Inspect SELECT output columns for ${proj.viewName}`}
-                    className={[
-                      'flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-semibold cursor-pointer transition-colors',
-                      active
-                        ? 'bg-cyan-500/25 text-cyan-200 border-cyan-400'
-                        : 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40 hover:bg-cyan-500/25',
-                    ].join(' ')}
-                  >
-                    <Eye className="w-3 h-3" />
-                    <span>
-                      SELECT: {proj.viewName} ({proj.columns.length} cols)
-                    </span>
-                  </button>
+                  <>
+                    {branches.length > 1 && (
+                      <select
+                        data-testid="join-branch-select"
+                        value={selectedJoinBranchId ?? ''}
+                        onChange={(e) => setSelectedJoinBranchId(e.target.value || null)}
+                        className="bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-slate-200 max-w-[175px] focus:outline-none focus:border-amber-400"
+                      >
+                        <option value="">All Branches ({branches.length})</option>
+                        {branches.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.label} ({b.tableCount} tbl)
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    {filterEdgeCount > 0 && (
+                      <button
+                        type="button"
+                        data-testid="toggle-filter-joins"
+                        aria-pressed={showFilterJoinSubqueries}
+                        onClick={toggleFilterJoinSubqueries}
+                        title="Toggle tables referenced only in WHERE EXISTS / NOT EXISTS"
+                        className={[
+                          'px-2 py-0.5 rounded border text-[10px] font-semibold cursor-pointer transition-colors',
+                          showFilterJoinSubqueries
+                            ? 'bg-purple-500/25 text-purple-200 border-purple-400/60 hover:bg-purple-500/35'
+                            : 'bg-slate-950 text-slate-400 border-slate-700 hover:text-purple-200',
+                        ].join(' ')}
+                      >
+                        NOT EXISTS ({filterEdgeCount})
+                      </button>
+                    )}
+                    {proj && (
+                      <button
+                        type="button"
+                        data-testid="btn-view-projection"
+                        onClick={() => selectJoinProjection(activeProj ? null : proj)}
+                        title={`Inspect SELECT output columns for ${proj.viewName}`}
+                        className={[
+                          'flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-semibold cursor-pointer transition-colors',
+                          activeProj
+                            ? 'bg-cyan-500/25 text-cyan-200 border-cyan-400'
+                            : 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40 hover:bg-cyan-500/25',
+                        ].join(' ')}
+                      >
+                        <Eye className="w-3 h-3" />
+                        <span>
+                          SELECT: {proj.viewName} ({proj.columns.length} cols)
+                        </span>
+                      </button>
+                    )}
+                  </>
                 );
               })()}
             </div>

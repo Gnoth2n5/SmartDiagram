@@ -17,7 +17,7 @@ public class ViewJoinProjectionTests
             FROM (
                 SELECT hold.holdtype, hold.mo, ppu.pn, sh.region GEO, asn.createdate ASN_DATE
                 FROM (
-                    SELECT 'MO' holdtype, L.mo, L.usn, L.pn, L.plant
+                    SELECT DECODE(L.mo, NULL, DECODE(L.usn, NULL, 'PN', 'USN'), 'MO') holdtype, L.mo, L.usn, L.pn, L.plant
                     FROM core_hold L
                     WHERE L.plant = 'P1'
                 ) hold,
@@ -33,9 +33,10 @@ public class ViewJoinProjectionTests
                       WHERE a.plant = b.plant AND a.dn = b.dn AND b.pn = hold.pn
                   )
                 UNION
+                -- 2.0 CTO Flow
                 SELECT hold.holdtype, hold.mo, ppu.pn, sh.region GEO, asn.createdate ASN_DATE
                 FROM (
-                    SELECT 'MO' holdtype, L.mo, L.usn, L.pn, L.plant
+                    SELECT DECODE(L.mo, NULL, DECODE(L.usn, NULL, 'PN', 'USN'), 'MO') holdtype, L.mo, L.usn, L.pn, L.plant
                     FROM core_hold L
                     WHERE L.plant = 'P1'
                 ) hold,
@@ -52,6 +53,12 @@ public class ViewJoinProjectionTests
 
         var parser = new OraclePlSqlParser();
         var doc = parser.Parse(sql);
+
+        // Flow should split wrapped UNION into 2 inner branches + 1 Outer SELECT node
+        var selectNodes = doc.Nodes.Where(n => n.Kind == FlowNodeKind.Select).ToList();
+        Assert.Equal(3, selectNodes.Count);
+        Assert.Contains(selectNodes, n => n.Label.StartsWith("2.0 CTO Flow"));
+        Assert.Contains(selectNodes, n => n.Label.StartsWith("Outer SELECT"));
 
         Assert.NotNull(doc.Lineage);
         var lineageTables = doc.Lineage!.Tables.Select(t => t.TableName).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -93,11 +100,35 @@ public class ViewJoinProjectionTests
         // Inner subquery alias 'a, b' must never leak to outer 'WHERE a.usn = b.usn(+)'
         Assert.False(HasJoin("deliv_hdr", "deliv_item", col: "usn"));
 
+        // Filter-subquery isolation & non-leaked aliases
+        var coreHoldNode = Assert.Single(jg.Tables, t => t.TableName == "core_hold");
+        var delivHdrNode = Assert.Single(jg.Tables, t => t.TableName == "deliv_hdr");
+        var delivItemNode = Assert.Single(jg.Tables, t => t.TableName == "deliv_item");
+        Assert.False(coreHoldNode.IsFilterOnly);
+        Assert.DoesNotContain("a", coreHoldNode.Aliases, StringComparer.OrdinalIgnoreCase);
+        Assert.DoesNotContain("a", delivHdrNode.Aliases, StringComparer.OrdinalIgnoreCase);
+        Assert.True(delivItemNode.IsFilterOnly);
+
+        var filterEdge = Assert.Single(jg.Edges, e =>
+            e.SourceTableId == delivHdrNode.Id && e.TargetTableId == delivItemNode.Id);
+        Assert.True(filterEdge.IsFilterSubquery);
+
+        // Branches metadata
+        Assert.NotNull(jg.Branches);
+        Assert.Equal(3, jg.Branches!.Count);
+
         // Verify View output column projections resolved through nested subqueries & view header
         Assert.NotNull(jg.Projections);
         var proj = Assert.Single(jg.Projections!, p => p.ViewName == "V_HOLD_REPORT");
         Assert.Equal(5, proj.Columns.Count);
         Assert.Equal(new[] { "hold_type", "order_no", "part_no", "geo", "asn_date" }, proj.Columns.Select(c => c.OutputName).ToArray());
+
+        var holdTypeCol = proj.Columns.Single(c => c.OutputName == "hold_type");
+        Assert.True(holdTypeCol.IsComputed);
+        Assert.Contains("DECODE", holdTypeCol.Expression, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("core_hold", holdTypeCol.SourceTable, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("mo", holdTypeCol.SourceColumns!, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("usn", holdTypeCol.SourceColumns!, StringComparer.OrdinalIgnoreCase);
 
         var geoCol = proj.Columns.Single(c => c.OutputName == "geo");
         Assert.Equal("sales_hdr", geoCol.SourceTable, StringComparer.OrdinalIgnoreCase);
@@ -109,6 +140,9 @@ public class ViewJoinProjectionTests
 
         var salesJoinNode = Assert.Single(jg.Tables, t => t.TableName == "sales_hdr");
         Assert.Contains("region", salesJoinNode.SelectedColumns!, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains(salesJoinNode.SelectedColumnMappings!,
+            m => string.Equals(m.SourceColumn, "region", StringComparison.OrdinalIgnoreCase) &&
+                 string.Equals(m.OutputName, "geo", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]

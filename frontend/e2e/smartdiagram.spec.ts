@@ -621,6 +621,8 @@ WHERE
 
     await page.getByTestId('view-joins').click();
     await expect(page.getByTestId('join-table')).toHaveCount(5, { timeout: 15000 });
+    await expect(page.getByTestId('join-view-output')).toBeVisible();
+    await expect(page.getByTestId('join-view-output')).toContainText('V_SHIPPING_SUMMARY');
     await page.waitForTimeout(450);
 
     // Inspect View SELECT output projection panel
@@ -729,6 +731,88 @@ end;`;
 
     await page.screenshot({
       path: path.join(SCREENSHOTS_DIR, '15-oracle-anonymous-indirect-lineage.png'),
+      fullPage: false,
+    });
+  });
+
+  test('16 - Complex wrapped UNION Oracle View renders View Output card, Branch selector & Filter toggle', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByTestId('btn-parse-now')).toBeVisible();
+
+    const complexViewSql = `CREATE OR REPLACE VIEW V_HOLD_REPORT
+(hold_type, order_no, part_no, geo, asn_date)
+AS
+SELECT "HOLDTYPE", a.mo "MO", "PN", "GEO", "ASN_DATE"
+FROM (
+    SELECT hold.holdtype, hold.mo, ppu.pn, sh.region GEO, asn.createdate ASN_DATE
+    FROM (
+        SELECT DECODE(L.mo, NULL, DECODE(L.usn, NULL, 'PN', 'USN'), 'MO') holdtype, L.mo, L.usn, L.pn, L.plant
+        FROM core_hold L
+        WHERE L.plant = 'P1'
+    ) hold,
+    ship_item ppu, deliv_hdr dh, asn_ctrl asn, sales_hdr sh
+    WHERE hold.usn = ppu.usn(+)
+      AND hold.plant = ppu.plant(+)
+      AND ppu.plant = dh.plant(+)
+      AND ppu.dn = dh.dn(+)
+      AND dh.pack_no = asn.pack_no(+)
+      AND dh.so = sh.so(+)
+      AND NOT EXISTS (
+          SELECT 0 FROM deliv_hdr a, deliv_item b
+          WHERE a.plant = b.plant AND a.dn = b.dn AND b.pn = hold.pn
+      )
+    UNION
+    -- 2.0 CTO Flow
+    SELECT hold.holdtype, hold.mo, ppu.pn, sh.region GEO, asn.createdate ASN_DATE
+    FROM (
+        SELECT DECODE(L.mo, NULL, DECODE(L.usn, NULL, 'PN', 'USN'), 'MO') holdtype, L.mo, L.usn, L.pn, L.plant
+        FROM core_hold L
+        WHERE L.plant = 'P1'
+    ) hold,
+    sfc_pack ppu, deliv_hdr dh, asn_ctrl asn, sales_hdr sh
+    WHERE hold.usn = ppu.usn
+      AND hold.plant = ppu.plant
+      AND ppu.so = dh.so(+)
+      AND dh.pack_no = asn.pack_no(+)
+      AND dh.so = sh.so(+)
+) a, sfc_pack b, sfc_pack c
+WHERE a.usn = b.usn(+)
+  AND a.mo = c.mo(+);`;
+
+    await setWorkspaceTabs(page, [
+      { fileId: 'tab-1', fileName: 'V_HOLD_REPORT.sql', dialect: 'oracle', sql: complexViewSql },
+    ]);
+    await page.waitForTimeout(550);
+    await expect(page.getByTestId('diagnostics-banner')).toHaveCount(0);
+
+    await page.getByTestId('view-joins').click();
+    await expect(page.getByTestId('join-view-output')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByTestId('join-view-output')).toContainText('V_HOLD_REPORT');
+    await expect(page.getByTestId('join-view-output')).toContainText('VIEW · 5 cols');
+
+    // Filter-only NOT EXISTS table (deliv_item) hidden by default, shown when toggled ON
+    await expect(page.locator('[data-testid="join-table"][data-table-name="deliv_item"]')).toHaveCount(0);
+    const filterToggle = page.getByTestId('toggle-filter-joins');
+    await expect(filterToggle).toContainText('NOT EXISTS (1)');
+    await filterToggle.click();
+    await expect(page.locator('[data-testid="join-table"][data-table-name="deliv_item"]')).toHaveCount(1);
+    await expect(page.getByTestId('join-filter-badge')).toBeVisible();
+    await filterToggle.click();
+    await expect(page.locator('[data-testid="join-table"][data-table-name="deliv_item"]')).toHaveCount(0);
+
+    // Branch selector filters to Branch 2 and back to All
+    const branchSelect = page.getByTestId('join-branch-select');
+    await expect(branchSelect).toBeVisible();
+    await branchSelect.selectOption('b_2');
+    await expect(page.locator('[data-testid="join-table"][data-table-name="ship_item"]')).toHaveCount(0);
+    await branchSelect.selectOption('');
+    await expect(page.locator('[data-testid="join-table"][data-table-name="ship_item"]')).toHaveCount(1);
+
+    await page.getByTestId('btn-fit-view').click();
+    await page.waitForTimeout(450);
+
+    await page.screenshot({
+      path: path.join(SCREENSHOTS_DIR, '16-complex-view-joins-output-card.png'),
       fullPage: false,
     });
   });

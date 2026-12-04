@@ -38,7 +38,9 @@ public sealed record NodeDetails(
     IReadOnlyList<string>? TriggerEvents,
     IReadOnlyList<ExtractedJoinRelation>? JoinRelations = null,
     IReadOnlyList<SelectedColumnInfo>? SelectedColumns = null,
-    [property: JsonIgnore] IReadOnlyDictionary<string, List<string>>? TableSelectedColumns = null
+    [property: JsonIgnore] IReadOnlyDictionary<string, List<string>>? TableSelectedColumns = null,
+    [property: JsonIgnore] string? BranchId = null,
+    [property: JsonIgnore] string? BranchLabel = null
 );
 
 public sealed record FlowNode(

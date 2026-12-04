@@ -73,6 +73,9 @@ interface DiagramState {
   error: string | null;
   filters: NoiseFilters;
   showIndirectLineage: boolean;
+  showFilterJoinSubqueries: boolean;
+  selectedJoinBranchId: string | null;
+  highlightedProjectionCol: string | null;
   collapsedGroupIds: string[];
   selectedNodeId: string | null;
   selectedGroupId: string | null;
@@ -105,6 +108,9 @@ interface DiagramState {
 
   toggleFilter: (key: keyof NoiseFilters) => void;
   toggleIndirectLineage: () => void;
+  toggleFilterJoinSubqueries: () => void;
+  setSelectedJoinBranchId: (branchId: string | null) => void;
+  setHighlightedProjectionCol: (colName: string | null) => void;
   toggleGroupCollapse: (groupId: string) => void;
   collapseAllGroups: () => void;
   expandAllGroups: () => void;
@@ -143,6 +149,9 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
     showCommentedBlocks: false,
   },
   showIndirectLineage: true,
+  showFilterJoinSubqueries: false,
+  selectedJoinBranchId: null,
+  highlightedProjectionCol: null,
   collapsedGroupIds: [],
   selectedNodeId: null,
   selectedGroupId: null,
@@ -358,6 +367,8 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
       selectedJoinTableId: null,
       selectedJoinEdge: null,
       selectedJoinProjection: null,
+      selectedJoinBranchId: null,
+      highlightedProjectionCol: null,
       fitViewSeq: state.fitViewSeq + 1,
     })),
 
@@ -427,6 +438,22 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
 
   toggleIndirectLineage: () => {
     set((state) => ({ showIndirectLineage: !state.showIndirectLineage }));
+  },
+
+  toggleFilterJoinSubqueries: () => {
+    set((state) => ({ showFilterJoinSubqueries: !state.showFilterJoinSubqueries }));
+  },
+
+  setSelectedJoinBranchId: (branchId) => {
+    set({
+      selectedJoinBranchId: branchId,
+      selectedJoinTableId: null,
+      selectedJoinEdge: null,
+    });
+  },
+
+  setHighlightedProjectionCol: (colName) => {
+    set({ highlightedProjectionCol: colName });
   },
 
   toggleGroupCollapse: (groupId) => {
@@ -531,6 +558,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
       selectedJoinTableId: tableId,
       selectedJoinEdge: null,
       selectedJoinProjection: null,
+      highlightedProjectionCol: null,
       selectedLineageTableId: null,
       selectedLineageEdge: null,
       selectedNodeId: null,

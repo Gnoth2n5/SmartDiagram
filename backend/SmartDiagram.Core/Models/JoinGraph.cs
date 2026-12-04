@@ -20,7 +20,23 @@ public sealed record SelectedColumnInfo(
     string Expression,
     string? SourceTable,
     string? SourceColumn,
-    int Line
+    int Line,
+    IReadOnlyList<string>? SourceColumns = null,
+    bool IsComputed = false
+);
+
+public sealed record TableSelectedColumn(
+    string SourceColumn,
+    string? OutputName,
+    bool IsComputed = false
+);
+
+public sealed record JoinBranchSummary(
+    string Id,
+    string Label,
+    int StartLine,
+    int TableCount,
+    int EdgeCount
 );
 
 public sealed record ViewProjectionSummary(
@@ -35,7 +51,9 @@ public sealed record ExtractedJoinRelation(
     JoinEdgeKind JoinKind,
     bool IsOracleOuterPlus,
     IReadOnlyList<JoinColumnPair> ColumnPairs,
-    int Line
+    int Line,
+    bool IsFilterSubquery = false,
+    string? BranchId = null
 );
 
 public sealed record JoinTableNode(
@@ -48,7 +66,10 @@ public sealed record JoinTableNode(
     IReadOnlyList<string> Aliases,
     IReadOnlyList<string> JoinColumns,
     bool IsView,
-    IReadOnlyList<string>? SelectedColumns = null
+    IReadOnlyList<string>? SelectedColumns = null,
+    bool IsFilterOnly = false,
+    IReadOnlyList<TableSelectedColumn>? SelectedColumnMappings = null,
+    IReadOnlyList<string>? BranchIds = null
 );
 
 public sealed record JoinGraphEdge(
@@ -58,11 +79,14 @@ public sealed record JoinGraphEdge(
     JoinEdgeKind JoinKind,
     bool IsOracleOuterPlus,
     IReadOnlyList<JoinColumnPair> ColumnPairs,
-    IReadOnlyList<int> LineNumbers
+    IReadOnlyList<int> LineNumbers,
+    bool IsFilterSubquery = false,
+    IReadOnlyList<string>? BranchIds = null
 );
 
 public sealed record JoinGraph(
     IReadOnlyList<JoinTableNode> Tables,
     IReadOnlyList<JoinGraphEdge> Edges,
-    IReadOnlyList<ViewProjectionSummary>? Projections = null
+    IReadOnlyList<ViewProjectionSummary>? Projections = null,
+    IReadOnlyList<JoinBranchSummary>? Branches = null
 );
