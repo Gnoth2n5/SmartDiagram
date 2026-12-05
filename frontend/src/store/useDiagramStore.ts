@@ -81,6 +81,18 @@ function getActiveTab(tabs: WorkspaceFileInput[], activeTabId: string): Workspac
   return tabs.find((t) => t.fileId === activeTabId) ?? tabs[0];
 }
 
+export function resolveDefaultFlowLayout(doc: FlowGraphDocument | null): FlowLayoutMode {
+  if (!doc) return 'vertical';
+  const primaryKind = doc.objects[0]?.kind;
+  if (primaryKind === 'View' || primaryKind === 'Query') return 'vertical';
+  return doc.nodes.length >= 25 ? 'compact' : 'vertical';
+}
+
+function getPrimaryObjectKey(doc: FlowGraphDocument | null): string {
+  const first = doc?.objects[0];
+  return first ? `${first.kind}:${first.name}` : '';
+}
+
 interface DiagramState {
   tabs: WorkspaceFileInput[];
   activeTabId: string;
@@ -93,6 +105,7 @@ interface DiagramState {
 
   viewMode: 'execution' | 'lineage' | 'joins';
   flowLayoutMode: FlowLayoutMode;
+  flowLayoutModeManual: boolean;
   expandedLinkIds: string[];
   breadcrumbStack: BreadcrumbItem[];
 
@@ -169,6 +182,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
 
   viewMode: 'execution',
   flowLayoutMode: 'vertical',
+  flowLayoutModeManual: false,
   expandedLinkIds: [],
   breadcrumbStack: [],
 
@@ -258,24 +272,69 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
       const activeFileRes = ws.files.find((f) => f.fileId === activeTabId) ?? ws.files[0];
       const doc = activeFileRes?.document ?? null;
 
-      set((state) => ({
-        workspaceResult: ws,
-        document: doc,
-        isLoading: false,
-        error: null,
-        fitViewSeq: triggerFitView ? state.fitViewSeq + 1 : state.fitViewSeq,
-        selectedNodeId:
-          state.selectedNodeId && doc?.nodes.some((n) => n.id === state.selectedNodeId)
-            ? state.selectedNodeId
-            : null,
-        selectedGroupId:
-          state.selectedGroupId && doc?.groups.some((g) => g.id === state.selectedGroupId)
-            ? state.selectedGroupId
-            : null,
-        collapsedGroupIds: state.collapsedGroupIds.filter((gid) =>
-          doc?.groups.some((g) => g.id === gid)
-        ),
-      }));
+      set((state) => {
+        const prevObjKey = getPrimaryObjectKey(state.document);
+        const nextObjKey = getPrimaryObjectKey(doc);
+        const objectChanged = prevObjKey !== nextObjKey;
+
+        const nextJoinBranchId =
+          !objectChanged &&
+          state.selectedJoinBranchId &&
+          doc?.joinGraph?.branches?.some((b) => b.id === state.selectedJoinBranchId)
+            ? state.selectedJoinBranchId
+            : null;
+        const nextJoinTableId =
+          !objectChanged &&
+          state.selectedJoinTableId &&
+          doc?.joinGraph?.tables.some((t) => t.id === state.selectedJoinTableId)
+            ? state.selectedJoinTableId
+            : null;
+        const nextJoinEdge =
+          !objectChanged && state.selectedJoinEdge
+            ? (doc?.joinGraph?.edges.find((e) => e.id === state.selectedJoinEdge!.id) ?? null)
+            : null;
+        const nextJoinProjection =
+          !objectChanged && state.selectedJoinProjection
+            ? (doc?.joinGraph?.projections?.find(
+                (p) =>
+                  p.viewName === state.selectedJoinProjection!.viewName &&
+                  p.branchId === state.selectedJoinProjection!.branchId
+              ) ?? null)
+            : null;
+        const nextHighlightedCol =
+          !objectChanged && nextJoinBranchId === state.selectedJoinBranchId
+            ? state.highlightedProjectionCol
+            : null;
+
+        const shouldAutoLayout = objectChanged || !state.flowLayoutModeManual;
+        const nextFlowLayoutMode = shouldAutoLayout ? resolveDefaultFlowLayout(doc) : state.flowLayoutMode;
+
+        return {
+          workspaceResult: ws,
+          document: doc,
+          isLoading: false,
+          error: null,
+          fitViewSeq: triggerFitView ? state.fitViewSeq + 1 : state.fitViewSeq,
+          flowLayoutMode: nextFlowLayoutMode,
+          flowLayoutModeManual: objectChanged ? false : state.flowLayoutModeManual,
+          selectedNodeId:
+            !objectChanged && state.selectedNodeId && doc?.nodes.some((n) => n.id === state.selectedNodeId)
+              ? state.selectedNodeId
+              : null,
+          selectedGroupId:
+            !objectChanged && state.selectedGroupId && doc?.groups.some((g) => g.id === state.selectedGroupId)
+              ? state.selectedGroupId
+              : null,
+          selectedJoinBranchId: nextJoinBranchId,
+          selectedJoinTableId: nextJoinTableId,
+          selectedJoinEdge: nextJoinEdge,
+          selectedJoinProjection: nextJoinProjection,
+          highlightedProjectionCol: nextHighlightedCol,
+          collapsedGroupIds: objectChanged
+            ? []
+            : state.collapsedGroupIds.filter((gid) => doc?.groups.some((g) => g.id === gid)),
+        };
+      });
     } catch (err) {
       if ((err as Error).name === 'AbortError') return;
       set({
@@ -296,12 +355,14 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
     };
     const nextTabs = [...tabs, newTab];
     set({
+      ...CLEAR_SELECTION,
       tabs: nextTabs,
       activeTabId: id,
       sqlText: newTab.sql,
       dialect: newTab.dialect,
-      selectedNodeId: null,
-      selectedGroupId: null,
+      selectedJoinBranchId: null,
+      highlightedProjectionCol: null,
+      flowLayoutModeManual: false,
       collapsedGroupIds: [],
       expandedLinkIds: [],
     });
@@ -318,14 +379,16 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
       activeTabId === fileId ? nextTabs[Math.max(0, idx - 1)] : getActiveTab(nextTabs, activeTabId);
 
     set((state) => ({
+      ...CLEAR_SELECTION,
       tabs: nextTabs,
       activeTabId: nextActive.fileId,
       sqlText: nextActive.sql,
       dialect: nextActive.dialect,
       breadcrumbStack: [],
       expandedLinkIds: [],
-      selectedNodeId: null,
-      selectedGroupId: null,
+      selectedJoinBranchId: null,
+      highlightedProjectionCol: null,
+      flowLayoutModeManual: false,
       fitViewSeq: state.fitViewSeq + 1,
     }));
     persistDebounced(nextTabs, nextActive.fileId);
@@ -347,14 +410,15 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
 
     const doc = workspaceResult?.files.find((f) => f.fileId === fileId)?.document ?? null;
     set((state) => ({
+      ...CLEAR_SELECTION,
       activeTabId: fileId,
       sqlText: tab.sql,
       dialect: tab.dialect,
       document: doc,
-      selectedNodeId: null,
-      selectedGroupId: null,
-      selectedLineageTableId: null,
-      selectedLineageEdge: null,
+      selectedJoinBranchId: null,
+      highlightedProjectionCol: null,
+      flowLayoutMode: resolveDefaultFlowLayout(doc),
+      flowLayoutModeManual: false,
       collapsedGroupIds: [],
       expandedLinkIds: [],
       breadcrumbStack: clearBreadcrumbs ? [] : state.breadcrumbStack,
@@ -371,15 +435,17 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
     if (!importedTabs || importedTabs.length === 0) return;
     const first = importedTabs[0];
     set({
+      ...CLEAR_SELECTION,
       tabs: importedTabs,
       activeTabId: first.fileId,
       sqlText: first.sql,
       dialect: first.dialect,
+      selectedJoinBranchId: null,
+      highlightedProjectionCol: null,
+      flowLayoutModeManual: false,
       collapsedGroupIds: [],
       expandedLinkIds: [],
       breadcrumbStack: [],
-      selectedNodeId: null,
-      selectedGroupId: null,
     });
     persistDebounced(importedTabs, first.fileId);
     await get().parseNow(true);
@@ -471,7 +537,7 @@ export const useDiagramStore = create<DiagramState>((set, get) => ({
   },
 
   setFlowLayoutMode: (mode) => {
-    set({ flowLayoutMode: mode });
+    set({ flowLayoutMode: mode, flowLayoutModeManual: true });
   },
 
   inspectNodeJoins: (nodeId) => {

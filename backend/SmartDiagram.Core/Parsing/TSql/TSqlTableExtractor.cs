@@ -420,7 +420,7 @@ internal sealed class TSqlTableExtractor
             {
                 if (skipRef is not null && ReferenceEquals(named, skipRef)) return false;
                 var model = CreateReference(named, TableOperation.Read, cteNames, inTriggerContext);
-                if (model.IsCte || string.IsNullOrWhiteSpace(model.TableName)) return false;
+                if (string.IsNullOrWhiteSpace(model.TableName)) return false;
                 byAst?[named] = [model];
                 if (!string.IsNullOrWhiteSpace(model.Alias)) AddAliasKey(byAlias, model.Alias, model);
                 AddAliasKey(byAlias, model.TableName, model);

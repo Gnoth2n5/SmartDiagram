@@ -150,10 +150,20 @@ export function JoinTableNode({ data, selected }: NodeProps) {
               {alias}
             </span>
           ))}
-          {table.schema && (
-            <span className="text-[9px] text-slate-400 truncate max-w-[60px]" title={table.schema}>
-              {table.schema}
+          {table.server || table.database ? (
+            <span
+              data-testid="join-server-badge"
+              className="px-1 py-0.2 rounded border bg-indigo-500/20 text-indigo-200 border-indigo-400/40 text-[8px] font-bold truncate max-w-[78px]"
+              title={table.fullName}
+            >
+              {table.server ?? table.database}
             </span>
+          ) : (
+            table.schema && (
+              <span className="text-[9px] text-slate-400 truncate max-w-[60px]" title={table.fullName}>
+                {table.schema}
+              </span>
+            )
           )}
         </div>
       </div>

@@ -492,6 +492,7 @@ export async function layoutFilteredGraph(
         'elk.direction': layoutDirection,
         'elk.hierarchyHandling': 'INCLUDE_CHILDREN',
         'elk.edgeRouting': 'ORTHOGONAL',
+        'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
         'elk.layered.spacing.nodeNodeBetweenLayers': isHorizontal ? '64' : '46',
         'elk.spacing.nodeNode': isHorizontal ? '36' : '32',
       },
@@ -632,6 +633,12 @@ export async function layoutFilteredGraph(
     const tgtNode = flowNodeLookup.get(e.target);
     const tgtGroup = tgtNode?.parentGroupId ? flowGroupLookup.get(tgtNode.parentGroupId) : flowGroupLookup.get(e.target);
 
+    // Keep standard IF -> ifTrue forward flow on direct ports instead of outer bypass channels
+    if (e.kind === 'trueBranch' && tgtGroup?.kind === 'ifTrue') {
+      const forward = isHorizontal ? tgt.x >= src.x - 4 : tgt.y >= src.y - 4;
+      if (forward) return false;
+    }
+
     // Explicitly treat False -> End / outside-IF, Return, Break, and Catch jumps as bypasses
     if (
       e.kind === 'falseBranch' &&
@@ -650,8 +657,8 @@ export async function layoutFilteredGraph(
       const botY = Math.max(src.y + src.h, tgt.y);
       const srcCx = src.x + src.w / 2;
       const tgtCx = tgt.x + tgt.w / 2;
-      const minX = Math.min(srcCx, tgtCx) - 120;
-      const maxX = Math.max(srcCx, tgtCx) + 120;
+      const minX = Math.min(srcCx, tgtCx) - 18;
+      const maxX = Math.max(srcCx, tgtCx) + 18;
       if (tgt.y < src.y - 4) return true;
       for (const [id, b] of allBoxes) {
         if (ignored.has(id) || flowGroupLookup.has(id)) continue;
@@ -664,8 +671,8 @@ export async function layoutFilteredGraph(
       const rightX = Math.max(src.x + src.w, tgt.x);
       const srcCy = src.y + src.h / 2;
       const tgtCy = tgt.y + tgt.h / 2;
-      const minY = Math.min(srcCy, tgtCy) - 60;
-      const maxY = Math.max(srcCy, tgtCy) + 60;
+      const minY = Math.min(srcCy, tgtCy) - 14;
+      const maxY = Math.max(srcCy, tgtCy) + 14;
       if (tgt.x < src.x - 4) return true;
       for (const [id, b] of allBoxes) {
         if (ignored.has(id) || flowGroupLookup.has(id)) continue;
@@ -675,6 +682,45 @@ export async function layoutFilteredGraph(
       }
     }
     return false;
+  };
+
+  const chooseBypassSide = (e: FlowEdge, srcBox: AbsBox, tgtBox: AbsBox): 'left' | 'top' | 'right' | 'bottom' => {
+    const ignored = new Set<string>([...getAncestors(e.source), ...getAncestors(e.target)]);
+    if (!isHorizontal) {
+      let leftBlocked = 0;
+      let rightBlocked = 0;
+      for (const [id, b] of allBoxes) {
+        if (ignored.has(id) || flowGroupLookup.has(id)) continue;
+        const hitsSrcY = b.y + b.h > srcBox.y - 6 && b.y < srcBox.y + srcBox.h + 6;
+        const hitsTgtY = b.y + b.h > tgtBox.y - 6 && b.y < tgtBox.y + tgtBox.h + 6;
+        if (hitsSrcY) {
+          if (b.x + b.w > srcBox.x + srcBox.w + 4) rightBlocked++;
+          if (b.x < srcBox.x - 4) leftBlocked++;
+        }
+        if (hitsTgtY) {
+          if (b.x + b.w > tgtBox.x + tgtBox.w + 4) rightBlocked++;
+          if (b.x < tgtBox.x - 4) leftBlocked++;
+        }
+      }
+      return leftBlocked < rightBlocked ? 'left' : 'right';
+    }
+
+    let topBlocked = 0;
+    let bottomBlocked = 0;
+    for (const [id, b] of allBoxes) {
+      if (ignored.has(id) || flowGroupLookup.has(id)) continue;
+      const hitsSrcX = b.x + b.w > srcBox.x - 6 && b.x < srcBox.x + srcBox.w + 6;
+      const hitsTgtX = b.x + b.w > tgtBox.x - 6 && b.x < tgtBox.x + tgtBox.w + 6;
+      if (hitsSrcX) {
+        if (b.y + b.h > srcBox.y + srcBox.h + 4) bottomBlocked++;
+        if (b.y < srcBox.y - 4) topBlocked++;
+      }
+      if (hitsTgtX) {
+        if (b.y + b.h > tgtBox.y + tgtBox.h + 4) bottomBlocked++;
+        if (b.y < tgtBox.y - 4) topBlocked++;
+      }
+    }
+    return topBlocked < bottomBlocked ? 'top' : 'bottom';
   };
 
   const rfEdges: Edge[] = graph.edges
@@ -788,7 +834,7 @@ export async function layoutFilteredGraph(
       }
 
       if (srcBox && tgtBox && isBypassEdge(e)) {
-        return routeChannelEdge(srcBox, tgtBox, isHorizontal ? 'bottom' : 'right', false);
+        return routeChannelEdge(srcBox, tgtBox, chooseBypassSide(e, srcBox, tgtBox), false);
       }
 
       return {

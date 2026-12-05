@@ -176,6 +176,7 @@ test.describe('SmartDiagram E2E', () => {
 
     const groupCount = await page.getByTestId('flow-group').count();
     expect(groupCount).toBeGreaterThanOrEqual(2);
+    await expect(page.getByTestId('flow-layout-compact')).toHaveAttribute('aria-pressed', 'true');
 
     await page.screenshot({
       path: path.join(SCREENSHOTS_DIR, '01-sample-procedure-overview.png'),
@@ -210,12 +211,34 @@ test.describe('SmartDiagram E2E', () => {
     await zoomInBtn.click();
     await page.waitForTimeout(250);
 
+    const execNodeId = await execNode.getAttribute('data-node-id');
     const viewport = page.locator('.react-flow__viewport');
     const zoomedTransform = await viewport.evaluate((el) => (el as HTMLElement).style.transform);
 
-    const nextNode = page.locator('[data-testid="flow-node"][data-node-kind="insert"]').first();
-    await expect(nextNode).toBeVisible();
-    await nextNode.click({ force: true });
+    const canvasBox = await page.locator('.react-flow').boundingBox();
+    expect(canvasBox).not.toBeNull();
+
+    const allNodes = page.getByTestId('flow-node');
+    const count = await allNodes.count();
+    let inViewIdx = -1;
+    for (let i = 0; i < count; i++) {
+      const candidate = allNodes.nth(i);
+      const cid = await candidate.getAttribute('data-node-id');
+      if (cid === execNodeId) continue;
+      const box = await candidate.boundingBox();
+      if (
+        box &&
+        box.x >= canvasBox!.x + 4 &&
+        box.y >= canvasBox!.y + 4 &&
+        box.x + box.width <= canvasBox!.x + canvasBox!.width - 4 &&
+        box.y + box.height <= canvasBox!.y + canvasBox!.height - 4
+      ) {
+        inViewIdx = i;
+        break;
+      }
+    }
+    expect(inViewIdx).toBeGreaterThanOrEqual(0);
+    await allNodes.nth(inViewIdx).click({ force: true });
     await page.waitForTimeout(350);
 
     const afterClickTransform = await viewport.evaluate((el) => (el as HTMLElement).style.transform);
