@@ -18,6 +18,7 @@ frontend/e2e/screenshots/
 
 # Publish output
 publish-iis/
+publish-exe/
 
 # OS / Editor
 .DS_Store
