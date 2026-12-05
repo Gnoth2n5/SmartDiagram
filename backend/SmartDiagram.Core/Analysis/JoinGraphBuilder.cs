@@ -135,6 +135,10 @@ public static class JoinGraphBuilder
             branchMeta.TryAdd(branchId, new MutableBranchMeta(branchId, branchLabel ?? branchId, line, statementKind, targetTable, nodeId));
         }
 
+        var hasQueryCtes = nodes.Any(n =>
+            n.Kind == FlowNodeKind.Select &&
+            (n.TargetTable is { IsCte: true } || n.Label.StartsWith("CTE ", StringComparison.OrdinalIgnoreCase)));
+
         foreach (var node in nodes)
         {
             if (node.Kind == FlowNodeKind.CommentedBlock)
@@ -166,8 +170,11 @@ public static class JoinGraphBuilder
 
             if (node.Details?.JoinRelations is { Count: > 0 } relations)
             {
-                var allowCteEndpoints = isStandaloneCteNode ||
-                                        string.Equals(nodeEffectiveBranchId, "final_select", StringComparison.Ordinal);
+                var isCteStepNode = isStandaloneCteNode ||
+                                    (node.Kind == FlowNodeKind.Select && node.Label.StartsWith("CTE ", StringComparison.OrdinalIgnoreCase));
+                var allowCteEndpoints = isCteStepNode ||
+                                        string.Equals(nodeEffectiveBranchId, "final_select", StringComparison.Ordinal) ||
+                                        (hasQueryCtes && node.Kind == FlowNodeKind.Select && node.TargetTable is { IsView: true });
                 foreach (var rel in relations)
                 {
                     if ((!allowCteEndpoints && (rel.LeftTable.IsCte || rel.RightTable.IsCte)) ||

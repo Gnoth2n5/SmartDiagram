@@ -1,6 +1,12 @@
 import type { ElkExtendedEdge, ElkNode } from 'elkjs/lib/elk-api.js';
 import { MarkerType, type Edge, type Node } from '@xyflow/react';
 import { elk } from './elkInstance';
+import {
+  allocateClearLabelPosition,
+  extractEdgeSegments,
+  type LabelRect,
+  type NodeBox,
+} from './edgeLabelLayout';
 import type { ElkPoint } from '../components/edges/ElkRoutedEdge';
 import type {
   DataLineageGraph,
@@ -139,6 +145,8 @@ export async function layoutLineageGraph(
 
   const rfNodes: Node<LineageNodeData>[] = [];
   const absPosMap = new Map<string, { x: number; y: number }>();
+  const nodeBoxMap = new Map<string, NodeBox>();
+  const nodeBoxes: NodeBox[] = [];
   absPosMap.set('lineage-root', { x: 0, y: 0 });
 
   const visit = (item: ElkNode, parentId?: string, offsetX = 0, offsetY = 0) => {
@@ -167,6 +175,11 @@ export async function layoutLineageGraph(
         const hasSelection = selectedTableId !== null;
         const isFocused = hasSelection && connectedIds.has(tbl.id);
         const isDimmed = hasSelection && !connectedIds.has(tbl.id);
+        const w = item.width ?? LINEAGE_TABLE_WIDTH;
+        const h = item.height ?? LINEAGE_TABLE_HEIGHT;
+        const box: NodeBox = { x: absX, y: absY, w, h };
+        nodeBoxMap.set(tbl.id, box);
+        nodeBoxes.push(box);
         rfNodes.push({
           id: tbl.id,
           type: 'lineageTable',
@@ -176,8 +189,8 @@ export async function layoutLineageGraph(
           selected: tbl.id === selectedTableId,
           zIndex: 20,
           style: {
-            width: item.width ?? LINEAGE_TABLE_WIDTH,
-            height: item.height ?? LINEAGE_TABLE_HEIGHT,
+            width: w,
+            height: h,
           },
           data: {
             itemType: 'lineageTable',
@@ -226,6 +239,9 @@ export async function layoutLineageGraph(
   };
   collectElkEdges(laidOut);
 
+  const allSegments = extractEdgeSegments(elkPointsMap);
+  const placedLabels: LabelRect[] = [];
+
   const rfEdges: Edge[] = visibleEdges
     .filter((e) => validTableIds.has(e.sourceTableId) && validTableIds.has(e.targetTableId))
     .map((e: LineageEdge) => {
@@ -257,10 +273,26 @@ export async function layoutLineageGraph(
         e.lineNumbers.length > 0
           ? ` (${e.lineNumbers.slice(0, 2).map((l) => `L${l}`).join(',')}${e.lineNumbers.length > 2 ? '…' : ''})`
           : '';
-      const isBackwardReverse =
-        visibleEdges.some(
-          (o) => o.sourceTableId === e.targetTableId && o.targetTableId === e.sourceTableId
-        ) && (absPosMap.get(e.sourceTableId)?.x ?? 0) > (absPosMap.get(e.targetTableId)?.x ?? 0);
+      const fullLabel = `${labelPrefix}${lineHint}`;
+
+      const srcBox = nodeBoxMap.get(e.sourceTableId);
+      const tgtBox = nodeBoxMap.get(e.targetTableId);
+      const hasReciprocalBackward =
+        Boolean(srcBox && tgtBox && srcBox.x > tgtBox.x) &&
+        visibleEdges.some((o) => o.sourceTableId === e.targetTableId && o.targetTableId === e.sourceTableId);
+      const corridorBlocked =
+        hasReciprocalBackward && srcBox && tgtBox
+          ? Array.from(nodeBoxMap.entries()).some(([id, b]) => {
+              if (id === e.sourceTableId || id === e.targetTableId) return false;
+              const minX = tgtBox.x + tgtBox.w * 0.25;
+              const maxX = srcBox.x + srcBox.w * 0.75;
+              const minY = Math.min(srcBox.y, tgtBox.y);
+              const maxY = Math.max(srcBox.y + srcBox.h, tgtBox.y + tgtBox.h) + 56;
+              return b.x + b.w > minX && b.x < maxX && b.y + b.h > minY && b.y < maxY;
+            })
+          : false;
+      const isBackwardReverse = hasReciprocalBackward && !corridorBlocked;
+      const pts = elkPointsMap.get(e.id) ?? [];
 
       return {
         id: e.id,
@@ -276,10 +308,21 @@ export async function layoutLineageGraph(
             }
           : {
               type: 'elkRouted',
-              data: { lineageEdge: e, elkPoints: elkPointsMap.get(e.id) },
+              data: {
+                lineageEdge: e,
+                elkPoints: pts,
+                labelPosition: allocateClearLabelPosition(
+                  e.id,
+                  pts,
+                  fullLabel,
+                  nodeBoxes,
+                  allSegments,
+                  placedLabels
+                ),
+              },
             }),
         animated: isRelated && selectedTableId !== null,
-        label: `${labelPrefix}${lineHint}`,
+        label: fullLabel,
         style: {
           stroke,
           strokeWidth: isRelated ? 2 : 1.2,

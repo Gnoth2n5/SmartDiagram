@@ -27,7 +27,7 @@ export function JoinCteGroupNode({ data }: NodeProps) {
         className={hasOutput ? '!w-2.5 !h-2.5 !bg-violet-400 !border-slate-900' : '!w-1.5 !h-1.5 !opacity-0 !pointer-events-none'}
       />
 
-      <div className="h-[36px] shrink-0 px-3 border-b border-violet-500/35 bg-violet-950/75 flex items-center justify-between gap-2 min-w-0">
+      <div className="pointer-events-auto h-[36px] shrink-0 px-3 border-b border-violet-500/35 bg-violet-950/75 flex items-center justify-between gap-2 min-w-0">
         <div className="flex items-center gap-1.5 min-w-0">
           <Layers className="w-3.5 h-3.5 text-violet-300 shrink-0" />
           <span className="text-xs font-semibold text-violet-100 truncate" title={branch.label}>

@@ -1,6 +1,12 @@
 import type { ElkExtendedEdge, ElkNode, ElkPort } from 'elkjs/lib/elk-api.js';
 import { MarkerType, type Edge, type Node } from '@xyflow/react';
 import { elk } from './elkInstance';
+import {
+  allocateClearLabelPosition,
+  extractEdgeSegments,
+  type LabelRect,
+  type NodeBox,
+} from './edgeLabelLayout';
 import type {
   FlowEdge,
   FlowNode,
@@ -28,7 +34,7 @@ export function getSelectedColumnMappings(table: JoinTableNode): TableSelectedCo
 export const VIEW_OUTPUT_NODE_ID = '__view_output__';
 
 // Deterministic geometry shared with JoinTableNode & JoinViewOutputNode so ELK FIXED_POS ports align 1:1 with handles
-export const JOIN_CARD_WIDTH = 276;
+export const JOIN_CARD_WIDTH = 308;
 export const JOIN_HEADER_H = 34;
 export const JOIN_BODY_PAD_TOP = 6;
 export const JOIN_KEY_ROW_H = 22;
@@ -158,70 +164,6 @@ function formatEdgeLabel(edge: JoinGraphEdge): string {
   return `${st.label} · ${keys.join(', ')}${extra}`;
 }
 
-interface NodeBox {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
-function overlapsBox(
-  cx: number,
-  cy: number,
-  w: number,
-  h: number,
-  box: NodeBox,
-  padX = 10,
-  padY = 6
-): boolean {
-  const x1 = cx - w / 2;
-  const x2 = cx + w / 2;
-  const y1 = cy - h / 2;
-  const y2 = cy + h / 2;
-  return x1 < box.x + box.w + padX && x2 > box.x - padX && y1 < box.y + box.h + padY && y2 > box.y - padY;
-}
-
-function pickBestHorizontalCandidate(
-  pts: ElkPoint[],
-  labelW: number,
-  nodeBoxes: NodeBox[]
-): ElkPoint {
-  if (pts.length < 2) return { x: 0, y: 0 };
-
-  let bestScore = Number.NEGATIVE_INFINITY;
-  let bestPt: ElkPoint = {
-    x: (pts[0].x + pts[pts.length - 1].x) / 2,
-    y: (pts[0].y + pts[pts.length - 1].y) / 2,
-  };
-
-  for (let i = 0; i < pts.length - 1; i++) {
-    const a = pts[i];
-    const b = pts[i + 1];
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const len = Math.hypot(dx, dy);
-    if (len < 16) continue;
-
-    const isHorizontal = Math.abs(dy) < 1.5;
-    // Evaluate segment midpoint as primary label anchor
-    const cx = (a.x + b.x) / 2;
-    const cy = (a.y + b.y) / 2;
-    const hitsNode = nodeBoxes.some((box) => overlapsBox(cx, cy, labelW, 20, box, 12, 8));
-
-    let score = len;
-    if (isHorizontal) score += 250;
-    if (len >= 52) score += 120;
-    if (hitsNode) score -= 900;
-
-    if (score > bestScore) {
-      bestScore = score;
-      bestPt = { x: cx, y: cy };
-    }
-  }
-
-  return bestPt;
-}
-
 function computeProjectionHeight(proj: ViewProjectionSummary, portCount = 1): number {
   const visibleProjCols = proj.columns.slice(0, PROJ_MAX_VISIBLE_COLS);
   const visibleProjRows = Math.max(1, visibleProjCols.length);
@@ -231,42 +173,6 @@ function computeProjectionHeight(proj: ViewProjectionSummary, portCount = 1): nu
       ? Math.max(visibleProjRows * PROJ_ROW_H, portCount * 18)
       : visibleProjRows * PROJ_ROW_H;
   return 2 + PROJ_HEADER_H + PROJ_BODY_PAD_TOP + minBodyHeightForPorts + PROJ_BODY_PAD_BOTTOM + projFooterHeight;
-}
-
-function allocateClearLabelPosition(
-  pts: ElkPoint[],
-  label: string,
-  nodeBoxes: NodeBox[],
-  placedLabels: Array<{ x1: number; y1: number; x2: number; y2: number }>
-): ElkPoint | undefined {
-  if (!pts || pts.length < 2 || !label) return undefined;
-  const estW = Math.min(200, Math.max(48, label.length * 6.4 + 14));
-  const estH = 22;
-  const base = pickBestHorizontalCandidate(pts, estW, nodeBoxes);
-
-  for (const dy of [0, -24, 24, -48, 48, -72, 72]) {
-    const cy = base.y + dy;
-    const hitNode = nodeBoxes.some((box) => overlapsBox(base.x, cy, estW, estH, box, 8, 4));
-    if (hitNode && dy !== 0) continue;
-
-    const x1 = base.x - estW / 2 - 4;
-    const x2 = base.x + estW / 2 + 4;
-    const y1 = cy - estH / 2 - 2;
-    const y2 = cy + estH / 2 + 2;
-    const hitLabel = placedLabels.some((p) => x1 < p.x2 && x2 > p.x1 && y1 < p.y2 && y2 > p.y1);
-    if (!hitLabel) {
-      placedLabels.push({ x1, y1, x2, y2 });
-      return { x: base.x, y: cy };
-    }
-  }
-
-  placedLabels.push({
-    x1: base.x - estW / 2,
-    y1: base.y - estH / 2,
-    x2: base.x + estW / 2,
-    y2: base.y + estH / 2,
-  });
-  return base;
 }
 
 export async function layoutJoinGraph(
@@ -678,7 +584,8 @@ async function layoutGroupedCteJoinGraph(
     });
   }
 
-  const placedOuterLabels: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+  const outerSegments = extractEdgeSegments(outerPointsMap);
+  const placedOuterLabels: LabelRect[] = [];
   for (const oe of outerEdges) {
     const pts = outerPointsMap.get(oe.id) ?? [];
     const targetHandle = oe.isFinal ? (finalTargetHandleByEdgeId.get(oe.id) ?? 'proj-in-0') : 'cte-in';
@@ -693,7 +600,7 @@ async function layoutGroupedCteJoinGraph(
       label: oe.label,
       data: {
         elkPoints: pts,
-        labelPosition: allocateClearLabelPosition(pts, oe.label, outerBoxes, placedOuterLabels),
+        labelPosition: allocateClearLabelPosition(oe.id, pts, oe.label, outerBoxes, outerSegments, placedOuterLabels),
       },
       style: {
         stroke,
@@ -1079,21 +986,17 @@ async function layoutSingleJoinScope(
     elkPointsMap.set(le.id, [sec.startPoint, ...(sec.bendPoints ?? []), sec.endPoint]);
   }
 
-  const nodeXMap = new Map<string, number>();
   const nodeBoxes: NodeBox[] = [];
-  const nodeBoxLookup = new Map<string, NodeBox>();
   const rfNodes: Node<JoinNodeData>[] = (laidOut.children ?? [])
     .map((item): Node<JoinNodeData> | null => {
       const x = item.x ?? 0;
       const y = item.y ?? 0;
-      nodeXMap.set(item.id, x);
 
       if (item.id === VIEW_OUTPUT_NODE_ID && showOutputCard && primaryProjection) {
         const dims = nodeDims.get(item.id) ?? { width: PROJ_CARD_WIDTH, height: 220 };
         const w = item.width ?? dims.width;
         const h = item.height ?? dims.height;
         nodeBoxes.push({ x, y, w, h });
-        nodeBoxLookup.set(item.id, { x, y, w, h });
         const isDimmed = hasSelection && !connectedIds.has(VIEW_OUTPUT_NODE_ID);
         return {
           id: `${idPrefix}${VIEW_OUTPUT_NODE_ID}`,
@@ -1119,7 +1022,6 @@ async function layoutSingleJoinScope(
       const w = item.width ?? dims.width;
       const h = item.height ?? dims.height;
       nodeBoxes.push({ x, y, w, h });
-      nodeBoxLookup.set(item.id, { x, y, w, h });
       const isFocused = hasSelection && connectedIds.has(tbl.id);
       const isDimmed = hasSelection && !connectedIds.has(tbl.id);
 
@@ -1156,18 +1058,15 @@ async function layoutSingleJoinScope(
     .filter((n): n is Node<JoinNodeData> => n !== null);
 
   // Compute clear, non-overlapping label positions across all ELK-routed edges
-  const placedLabels: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+  const allSegments = extractEdgeSegments(elkPointsMap);
+  const placedLabels: LabelRect[] = [];
   const allocateClearLabelPos = (edgeId: string, label: string): ElkPoint | undefined =>
-    allocateClearLabelPosition(elkPointsMap.get(edgeId) ?? [], label, nodeBoxes, placedLabels);
+    allocateClearLabelPosition(edgeId, elkPointsMap.get(edgeId) ?? [], label, nodeBoxes, allSegments, placedLabels);
 
   const rfEdges: Edge[] = visibleEdges
     .filter((e) => validIds.has(e.sourceTableId) && validIds.has(e.targetTableId))
     .map((e) => {
       const st = joinEdgeStyle(e.joinKind, e.isOracleOuterPlus, e.isFilterSubquery);
-      const isBackwardReverse =
-        visibleEdges.some(
-          (o) => o.sourceTableId === e.targetTableId && o.targetTableId === e.sourceTableId
-        ) && (nodeXMap.get(e.sourceTableId) ?? 0) > (nodeXMap.get(e.targetTableId) ?? 0);
       const isRelated =
         !hasSelection ||
         e.id === selectedEdgeId ||
@@ -1181,35 +1080,23 @@ async function layoutSingleJoinScope(
         id: `${idPrefix}${e.id}`,
         source: `${idPrefix}${e.sourceTableId}`,
         target: `${idPrefix}${e.targetTableId}`,
-        sourceHandle: isBackwardReverse ? 'bottom-src' : assigned.sourceHandle,
-        targetHandle: isBackwardReverse ? 'bottom-tgt' : assigned.targetHandle,
-        type: isBackwardReverse ? 'smoothstep' : 'elkRouted',
-        ...(isBackwardReverse ? { pathOptions: { offset: 28, borderRadius: 12 } } : {}),
+        sourceHandle: assigned.sourceHandle,
+        targetHandle: assigned.targetHandle,
+        type: 'elkRouted',
         animated: isRelated && hasSelection,
         label: labelText,
-        data: isBackwardReverse
-          ? { joinEdge: e }
-          : {
-              joinEdge: e,
-              elkPoints: elkPointsMap.get(e.id),
-              labelPosition: allocateClearLabelPos(e.id, labelText),
-            },
+        data: {
+          joinEdge: e,
+          elkPoints: elkPointsMap.get(e.id),
+          labelPosition: allocateClearLabelPos(e.id, labelText),
+        },
         style: {
           stroke: st.stroke,
           strokeWidth: e.id === selectedEdgeId ? 2.8 : isRelated ? 2 : 1.2,
           strokeDasharray: st.dashed ? '6 4' : undefined,
           opacity: isRelated ? 1 : 0.16,
         },
-        labelStyle: isBackwardReverse
-          ? { fill: '#e2e8f0', fontSize: 10, fontWeight: 600, opacity: isRelated ? 1 : 0.22 }
-          : { opacity: isRelated ? 1 : 0.22 },
-        ...(isBackwardReverse
-          ? {
-              labelBgStyle: { fill: '#0f172a', fillOpacity: isRelated ? 0.92 : 0.4 },
-              labelBgPadding: [5, 2] as [number, number],
-              labelBgBorderRadius: 4,
-            }
-          : {}),
+        labelStyle: { opacity: isRelated ? 1 : 0.22 },
         ...(isDirectional
           ? {
               markerEnd: {
